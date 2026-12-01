@@ -52,6 +52,7 @@ function fixture(scope = "synthetic-scope" as never) {
   const state = { cpf: "00000000000", phone: "5511999999999", active: true, access: true, grantId: "synthetic-grant", revision: 0, identityEnabled: true, owner: "synthetic-identity", purpose: "CREDIT_SIMULATION" };
   const auth = () => ({ id: "synthetic-auth", purpose: state.purpose, active: state.active, revision: state.revision, companyId: "synthetic-company", contactId: "synthetic-contact", providerScope: scope, remoteIdentityId: "synthetic-identity", evidenceInboundEventId: "synthetic-evidence" });
   const tx = {
+    openCreditIntegration: { findFirst: async () => { throw Error("CAPTURE_MUST_NOT_GATE_DIRECT_SIMULATION"); } },
     $queryRaw: async () => [],
     user: { findUnique: async () => actor },
     contact: { findUnique: async () => ({ id: "synthetic-contact", companyId: "synthetic-company", cpf: state.cpf, phone: state.phone, archivedAt: null }), findMany: async () => [{ id: "synthetic-contact" }] },
@@ -86,6 +87,16 @@ function fixture(scope = "synthetic-scope" as never) {
 }
 
 const catalog = () => [{ bankId: parameters.bankId, bankName: "Synthetic bank", capabilities: { simulacaoAtiva: true, suportaParcela: true, suportaLiquido: true } }];
+test("direct simulator works without any enabled capture integration and preserves commercial authorization state", async () => {
+  const f = fixture(), t = transport();
+  const before = { ...f.state };
+  const result = await service.dispatchCltSimulation(f.db, f.input, { client: t.client, resolve: f.resolve, banks: async () => catalog() });
+  assert.equal(result.operation.state, "SUCCEEDED");
+  assert.equal(t.posts(), 1); // Synthetic injected transport only; global fetch is forbidden.
+  assert.deepEqual(f.state, before);
+  const source = readFileSync("src/lib/opencredit-clt-simulation.service.ts", "utf8");
+  assert.doesNotMatch(source, /passiveInboundEnabled|materializationEnabled|autoStartEnabled|openCreditIntegration\./);
+});
 for (const localId of [undefined, "12345", "local_partner"] as const) for (const mode of ["maximum", "parcela", "liberado"] as const) test("token-bound payload: " + mode + ", local namespace " + (localId ?? "already resolved"), async () => {
   const keys = ["OPENCREDIT_PARTNER_ID", "OPENCREDIT_TENANT_ID", "OPENCREDIT_API_EMAIL", "OPENCREDIT_API_PASSWORD", "PLATFORM_COMPANY_ID", "PLATFORM_ADMIN_EMAILS"] as const;
   const previous = keys.map(k => process.env[k]);

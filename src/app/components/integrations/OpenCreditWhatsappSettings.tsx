@@ -83,7 +83,7 @@ export function OpenCreditWhatsappSettings({ integrationId }: { integrationId: s
     <label className="flex gap-2 text-sm"><input type="checkbox" checked={form.autoStartEnabled}
       disabled={!form.defaultWhatsappChannelId || !selectedTemplate?.eligible || !!selectedTemplate.supportedVariableMappings.length && !form.initialTemplateVariableMapping}
       onChange={e => { const enabled = e.target.checked; if (enabled && !window.confirm("Iniciar novos leads com o template aprovado quando forem materializados? Esta ação não processa o histórico.")) return;
-        setForm(f => ({ ...f, autoStartEnabled: enabled })); }} />Iniciar novos leads automaticamente</label>
+        setForm(f => ({ ...f, autoStartEnabled: enabled })); }} />AutoStart — iniciar novos leads automaticamente</label>
     <button type="button" className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-semibold" onClick={() => void save()}>{busy ? "Salvando..." : "Salvar WhatsApp da OpenCredit"}</button>
     {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
     {notice && <p role="status" className="text-sm text-teal-700">{notice}</p>}

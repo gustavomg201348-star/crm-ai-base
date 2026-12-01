@@ -45,31 +45,36 @@ async function bodyObject(request: NextRequest) {
 export function createOpenCreditManagementHandlers(deps: {
   getSession(request: NextRequest): Promise<SessionUser | null>; service: Service;
 }) {
-  const run = (action: "list" | "create" | "patch" | "rotate") => async (request: NextRequest, context?: Context) => {
+  const run = (action: "list" | "create" | "patch" | "rotate" | "impact") => async (request: NextRequest, context?: Context) => {
     try {
       const session = await deps.getSession(request);
       if (!session) return noStore(publicErrorResponse({ code: "UNAUTHENTICATED", status: 401 }));
       const blocked = requireCompanyAdmin(session);
       if (blocked) return noStore(blocked);
       if (action === "list") return noStore(NextResponse.json({ integrations: await deps.service.list(session.companyId) }));
+      const id = (await context?.params)?.id;
+      if (action !== "create" && (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
+      if (action === "impact") return noStore(NextResponse.json(await deps.service.passiveInboundImpact(session.companyId, id!)));
       const body = await bodyObject(request);
       let status: OpenCreditStatus | null = null;
       let legacyEnabled: boolean | null = null;
       if (action === "patch") {
         const keys = Object.keys(body);
+        if (keys.length === 2 && keys.includes("passiveInboundEnabled") && keys.includes("expectedUpdatedAt")
+          && typeof body.passiveInboundEnabled === "boolean" && typeof body.expectedUpdatedAt === "string") {
+          return noStore(NextResponse.json(await deps.service.setPassiveInbound(session.companyId, id!, body.passiveInboundEnabled, body.expectedUpdatedAt)));
+        }
         if (keys.length !== 1) throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
         if (keys[0] === "status" && isStatus(body.status)) status = body.status;
         else if (keys[0] === "enabled" && typeof body.enabled === "boolean") legacyEnabled = body.enabled;
         else throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
       } else if (Object.keys(body).length !== 0) throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
       if (action === "create") return noStore(NextResponse.json(await deps.service.create(session.companyId), { status: 201 }));
-      const id = (await context?.params)?.id;
-      if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
       const result = action === "patch"
         ? status
-          ? await deps.service.setStatus(session.companyId, id, status)
-          : await deps.service.setEnabled(session.companyId, id, legacyEnabled as boolean)
-        : await deps.service.rotate(session.companyId, id);
+          ? await deps.service.setStatus(session.companyId, id!, status)
+          : await deps.service.setEnabled(session.companyId, id!, legacyEnabled as boolean)
+        : await deps.service.rotate(session.companyId, id!);
       return noStore(NextResponse.json(result));
     } catch (error) {
       if (error instanceof OpenCreditConfigurationError) return noStore(publicErrorResponse({ code: error.code, status: error.status }));
@@ -78,5 +83,5 @@ export function createOpenCreditManagementHandlers(deps: {
       return noStore(publicErrorResponse({ code: "INTERNAL_ERROR", status: 500 }));
     }
   };
-  return { GET: run("list"), POST: run("create"), PATCH: run("patch"), ROTATE: run("rotate") };
+  return { GET: run("list"), IMPACT: run("impact"), POST: run("create"), PATCH: run("patch"), ROTATE: run("rotate") };
 }
