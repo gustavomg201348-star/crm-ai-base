@@ -1,6 +1,7 @@
 import { Prisma, type OpenCreditIntegration, type PrismaClient } from "@prisma/client";
 import type { SecretEncryptionOptions } from "./secret-encryption";
 import { createOpenCreditPublicWebhookId, createOpenCreditWebhookSecret, prepareOpenCreditWebhookSecret, resolveOpenCreditWebhookSecret } from "./opencredit-secrets";
+import { parseOpenCreditProviderScope } from "./opencredit-commercial-identity-policy";
 
 export type OpenCreditStatus = "ACTIVE" | "PAUSED" | "DISABLED";
 export type SafeOpenCreditIntegration = {
@@ -32,7 +33,7 @@ export class OpenCreditConfigurationError extends Error {
   }
 }
 
-type Db = Pick<PrismaClient, "$transaction" | "openCreditIntegration" | "openCreditLead">;
+type Db = Pick<PrismaClient, "$transaction" | "openCreditIntegration" | "openCreditLead" | "openCreditAiSimulation">;
 type IntegrationDelegate = Pick<PrismaClient["openCreditIntegration"], "update">;
 
 export function createOpenCreditIntegrationService(db: Db, encryption?: SecretEncryptionOptions | null) {
@@ -47,6 +48,7 @@ export function createOpenCreditIntegrationService(db: Db, encryption?: SecretEn
     try {
       return await delegate.update({
         where: { id: row.id, companyId: row.companyId, updatedAt: row.updatedAt,
+          providerScope: row.providerScope, materializationEnabled: row.materializationEnabled,
           enabled: row.enabled, paused: row.paused, webhookSecret: row.webhookSecret,
           passiveInboundEnabled: row.passiveInboundEnabled,
           ...(data.enabled === true || data.webhookSecret !== undefined ? { materializationEnabled: false } : {}) }, data
@@ -100,6 +102,40 @@ export function createOpenCreditIntegrationService(db: Db, encryption?: SecretEn
       return { integration: mapOpenCreditIntegration(row), setupSecret };
     },
     setStatus,
+    async passiveInboundImpact(companyId: string, id: string) {
+      const row = await find(companyId, id);
+      if (!row.providerScope) return { integration: mapOpenCreditIntegration(row), sessions: { items: [], hasMore: false } };
+      // Advisory, bounded projection only: no contact, facts, authorization or payload is read.
+      const sessions = await db.openCreditAiSimulation.findMany({ where: {
+        companyId, providerScope: row.providerScope,
+        OR: [{ state: { in: ["RUNNING", "PENDING", "WAITING_AUTHORIZATION", "UNKNOWN"] } },
+          { state: "COMPLETED", deadlineAt: { gt: new Date() } }],
+        conversation: { openCreditWhatsappMetas: { some: { companyId, integrationId: id,
+          providerScope: row.providerScope, state: "SENT" } } },
+      }, select: { id: true, conversationId: true, state: true, deadlineAt: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }], take: 21 });
+      return { integration: mapOpenCreditIntegration(row), sessions: {
+        items: sessions.slice(0, 20).map(s => ({ ...s, deadlineAt: s.deadlineAt.toISOString() })), hasMore: sessions.length > 20,
+      } };
+    },
+    async setPassiveInbound(companyId: string, id: string, passiveInboundEnabled: boolean, expectedUpdatedAt: string) {
+      if (typeof passiveInboundEnabled !== "boolean" || typeof expectedUpdatedAt !== "string"
+        || !Number.isFinite(Date.parse(expectedUpdatedAt)) || new Date(expectedUpdatedAt).toISOString() !== expectedUpdatedAt) {
+        throw new OpenCreditConfigurationError("INVALID_REQUEST", 400);
+      }
+      const row = await find(companyId, id);
+      if (row.updatedAt.toISOString() !== expectedUpdatedAt) throw new OpenCreditConfigurationError("CONFLICT", 409);
+      if (passiveInboundEnabled) {
+        if (row.enabled || row.paused) throw new OpenCreditConfigurationError("CONFLICT", 409);
+        try {
+          parseOpenCreditProviderScope(row.providerScope);
+          if (!resolveOpenCreditWebhookSecret(row.webhookSecret, encryption)) throw new Error("SECRET_UNAVAILABLE");
+        } catch { throw new OpenCreditConfigurationError("CONFLICT", 409); }
+      }
+      // Disabling is always available, even when a key is unavailable. No other gate is changed.
+      if (row.passiveInboundEnabled === passiveInboundEnabled) return { integration: mapOpenCreditIntegration(row) };
+      return { integration: mapOpenCreditIntegration(await change(db.openCreditIntegration, row, { passiveInboundEnabled })) };
+    },
     async setEnabled(companyId: string, id: string, enabled: boolean) {
       return setStatus(companyId, id, enabled ? "ACTIVE" : "DISABLED");
     },

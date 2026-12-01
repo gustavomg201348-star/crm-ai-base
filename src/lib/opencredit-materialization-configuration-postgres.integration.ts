@@ -5,7 +5,7 @@ import Module, { createRequire } from "node:module";
 import { PrismaClient } from "@prisma/client";
 import { assertOpenCreditCommercialOperationTestDatabase } from "./opencredit-commercial-operation-postgres.guard";
 import type { SessionUser } from "./auth";
-import { createOpenCreditIntegrationService } from "./opencredit-integration.service";
+let createOpenCreditIntegrationService: typeof import("./opencredit-integration.service").createOpenCreditIntegrationService;
 import { resolveOpenCreditWebhookSecret, prepareOpenCreditWebhookSecret } from "./opencredit-secrets";
 
 assertOpenCreditCommercialOperationTestDatabase(process.env);
@@ -25,6 +25,7 @@ before(() => {
   loader._load = (s, ...args) => s === "server-only" ? {} : original.call(loader, s, ...args);
   try {
     const require = createRequire(import.meta.url);
+    createOpenCreditIntegrationService = require("./opencredit-integration.service").createOpenCreditIntegrationService;
     service = require("./opencredit-materialization-configuration.service");
     inbound = require("./opencredit-passive-inbound-handler");
     persistence = require("./opencredit-passive-inbound.service");
@@ -82,6 +83,34 @@ async function fixture() {
 type F = Awaited<ReturnType<typeof fixture>>;
 const pg = (name: string, run: (f: F) => Promise<void>) => test(name, async () => { const f = await fixture(); try { await run(f); } finally { await f.cleanup(); } });
 const code = (value: unknown) => (value as { code?: string }).code;
+
+pg("passive administrative gate persists independently, rejects stale writes and re-deliveries without changing config or commercial access", async f => {
+  const management = createOpenCreditIntegrationService(db, encryption);
+  await f.set(true);
+  const access = await db.openCreditCommercialAccess.create({ data: {
+    companyId: f.company.id, providerScope: f.scope, enabled: true, changedByUserId: f.user.id,
+  } });
+  try {
+    const config = await db.openCreditWhatsappConfig.findUnique({ where: { integrationId: f.integration.id } });
+    const original = await f.get();
+    assert.equal((await f.send("before-disable")).status, 200);
+    const count = await db.openCreditInboundEvent.count({ where: f.binding });
+    await management.setPassiveInbound(f.company.id, f.integration.id, false, original.updatedAt.toISOString());
+    const disabled = await f.get();
+    assert.equal(disabled.passiveInboundEnabled, false);
+    assert.deepEqual({ ...disabled, passiveInboundEnabled: true, updatedAt: original.updatedAt }, original);
+    for (let i = 0; i < 3; i++) assert.equal((await f.send("before-disable")).status, 403);
+    assert.equal(await db.openCreditInboundEvent.count({ where: f.binding }), count);
+    assert.deepEqual(await db.openCreditWhatsappConfig.findUnique({ where: { integrationId: f.integration.id } }), config);
+    assert.deepEqual(await db.openCreditCommercialAccess.findUnique({ where: { id: access.id } }), access);
+    await assert.rejects(() => management.setPassiveInbound(f.company.id, f.integration.id, true, original.updatedAt.toISOString()), e => code(e) === "CONFLICT");
+    const impact = await management.passiveInboundImpact(f.company.id, f.integration.id);
+    assert.deepEqual(impact.sessions, { items: [], hasMore: false });
+    await management.setPassiveInbound(f.company.id, f.integration.id, true, disabled.updatedAt.toISOString());
+    assert.equal((await f.get()).passiveInboundEnabled, true);
+    assert.equal((await f.send("after-reenable")).status, 200);
+  } finally { await db.openCreditCommercialAccess.delete({ where: { id: access.id } }); }
+});
 
 const quietPilot = { env: {}, bootstrap: async () => { throw Error("UNEXPECTED_BOOTSTRAP"); } };
 const target = (f: F) => ({ ...f.binding, actor: f.actor });

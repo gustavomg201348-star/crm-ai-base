@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { OpenCreditStatus, SafeOpenCreditIntegration } from "@/lib/opencredit-integration.service";
 import { OpenCreditWhatsappSettings } from "./OpenCreditWhatsappSettings";
 import { OpenCreditMaterializationSettings } from "./OpenCreditMaterializationSettings";
+import { OpenCreditPassiveInboundSettings } from "./OpenCreditPassiveInboundSettings";
 
 const button = "rounded-xl border border-line px-3 py-2 text-sm font-semibold disabled:opacity-50";
 type Setup = { integration: SafeOpenCreditIntegration; setupSecret: string };
@@ -78,7 +79,7 @@ export function OpenCreditSettingsCard() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 id="opencredit-title" className="text-lg font-bold">OpenCredit / Prospecta</h2>
-          <p className="text-sm text-slate-500">Webhook legado e inbox passiva têm habilitações independentes. A pausa controla somente a retenção de leads legados.</p>
+          <p className="text-sm text-slate-500">Recebimento de leads, AutoStart e materialização controlam a captação, não o simulador comercial direto. A pausa controla somente a retenção de leads legados.</p>
         </div>
         <button type="button" className={button} disabled={busy || Boolean(setup)}
           onClick={() => void mutate("/api/integrations/opencredit", "POST")}>Criar integração</button>
@@ -96,12 +97,13 @@ export function OpenCreditSettingsCard() {
           </div>
           <p className="text-sm text-slate-500">{statusHelp[row.status]}</p>
           <p className="break-all text-sm">URL legada: {origin + row.webhookPath}</p>
-          <p className="text-sm">Inbox passiva: {row.passiveInboundEnabled ? "Habilitada" : "Desabilitada"}</p>
+          <OpenCreditPassiveInboundSettings integration={row} onChanged={changed =>
+            setIntegrations(current => current.map(i => i.id === changed.id ? changed : i))} />
           <OpenCreditWhatsappSettings integrationId={row.id} />
           <OpenCreditMaterializationSettings companyId={row.companyId} integrationId={row.id} materializationEnabled={row.materializationEnabled}
             onChanged={value => setIntegrations(current => current.map(i => i.id === row.id ? { ...i, materializationEnabled: value } : i))} />
           <p className="break-all text-sm">URL passiva: {origin + row.passiveInboundPath}</p>
-          <p className="text-sm text-slate-500">Habilitação passiva requer provisionamento explícito; os controles abaixo alteram somente o legado, exceto a rotação do segredo, que desabilita ambas as rotas.</p>
+          <p className="text-sm text-slate-500">Os controles abaixo alteram somente o legado, exceto a rotação do segredo, que desabilita ambas as rotas.</p>
 
           <div className="flex flex-wrap gap-2">
             <button type="button" className={button} onClick={() => void copy(origin + row.webhookPath)}>Copiar URL legada</button>

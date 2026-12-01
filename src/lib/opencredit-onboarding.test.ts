@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { before, after } from "node:test";
+import Module from "node:module";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { NextRequest } from "next/server";
@@ -7,8 +8,20 @@ import { Prisma, type OpenCreditIntegration, type PrismaClient } from "@prisma/c
 import type { SessionUser } from "./auth";
 import { createOpenCreditWebhookSecret, prepareOpenCreditWebhookSecret, resolveOpenCreditWebhookSecret } from "./opencredit-secrets";
 import { verifyOpenCreditSignature } from "./opencredit-webhook-contract";
-import { createOpenCreditIntegrationService, mapOpenCreditIntegration } from "./opencredit-integration.service";
-import { createOpenCreditManagementHandlers } from "./opencredit-management-handler";
+let createOpenCreditIntegrationService: typeof import("./opencredit-integration.service").createOpenCreditIntegrationService;
+let mapOpenCreditIntegration: typeof import("./opencredit-integration.service").mapOpenCreditIntegration;
+let createOpenCreditManagementHandlers: typeof import("./opencredit-management-handler").createOpenCreditManagementHandlers;
+const originalFetch = globalThis.fetch;
+before(async () => {
+  globalThis.fetch = async () => { throw new Error("REAL_HTTP_FORBIDDEN"); };
+  const loader = Module as typeof Module & { _load(s: string, ...args: unknown[]): unknown }, original = loader._load;
+  loader._load = (s, ...args) => s === "server-only" ? {} : original.call(loader, s, ...args);
+  try {
+    ({ createOpenCreditIntegrationService, mapOpenCreditIntegration } = await import("./opencredit-integration.service"));
+    ({ createOpenCreditManagementHandlers } = await import("./opencredit-management-handler"));
+  } finally { loader._load = original; }
+});
+after(() => { globalThis.fetch = originalFetch; });
 
 const encryption = { activeKeyId: "v1", keys: { v1: Buffer.alloc(32, 7) } };
 const admin: SessionUser = { id: "synthetic-admin", companyId: "synthetic-company-a", name: "Synthetic", email: "admin@example.test", role: "ADMIN" };
@@ -16,6 +29,7 @@ function fixture(options: typeof encryption | null = encryption, session: Sessio
   const rows: OpenCreditIntegration[] = [];
   const leads: Array<{ companyId: string; integrationId: string; held: boolean }> = [];
   const calls: Array<{ method: string; args: unknown }> = [];
+  const sessions: Array<{ id: string; conversationId: string; state: string; deadlineAt: Date }> = [];
   let counter = 0;
   let conflict = false;
   let createError: string | null = null;
@@ -57,11 +71,12 @@ function fixture(options: typeof encryption | null = encryption, session: Sessio
   };
   const db = {
     openCreditIntegration, openCreditLead,
+    openCreditAiSimulation: { findMany: async (args: unknown) => { calls.push({ method: "sessions.findMany", args }); return sessions.slice(0, 21); } },
     $transaction: async (run: (tx: unknown) => Promise<unknown>) => run({ openCreditIntegration, openCreditLead })
-  } as unknown as Pick<PrismaClient, "$transaction" | "openCreditIntegration" | "openCreditLead">;
+  } as unknown as Pick<PrismaClient, "$transaction" | "openCreditIntegration" | "openCreditLead" | "openCreditAiSimulation">;
   const service = createOpenCreditIntegrationService(db, options);
   const handlers = createOpenCreditManagementHandlers({ getSession: async () => session, service });
-  return { rows, leads, calls, db, service, handlers, conflict: () => { conflict = true; },
+  return { rows, leads, calls, sessions, db, service, handlers, conflict: () => { conflict = true; },
     failCreate: (marker: string) => { createError = marker; },
     onUpdate: (run: () => void) => { beforeUpdate = run; } };
 }
@@ -145,7 +160,7 @@ test("multiple integrations per company remain independent", async () => {
   assert.ok(a.integration.publicWebhookId !== b.integration.publicWebhookId && a.setupSecret !== b.setupSecret);
 });
 for (const role of ["AGENT", "SUPERVISOR"] as const) {
-  for (const action of ["GET", "POST", "PATCH", "ROTATE"] as const) {
+  for (const action of ["GET", "IMPACT", "POST", "PATCH", "ROTATE"] as const) {
     test(`${role} cannot perform configuration ${action}`, async () => {
       const f = fixture(encryption, { ...admin, role });
       const response = await f.handlers[action](request(action === "GET" ? "GET" : action === "PATCH" ? "PATCH" : "POST", action === "GET" ? undefined : {}), context("integration-b"));
@@ -153,7 +168,7 @@ for (const role of ["AGENT", "SUPERVISOR"] as const) {
     });
   }
 }
-for (const action of ["GET", "POST", "PATCH", "ROTATE"] as const) {
+for (const action of ["GET", "IMPACT", "POST", "PATCH", "ROTATE"] as const) {
   test(`unauthenticated configuration ${action} rejects before DB access`, async () => {
     const f = fixture(encryption, null);
     const response = await f.handlers[action](request(action === "GET" ? "GET" : "POST"), context("integration-b"));
@@ -287,7 +302,7 @@ test("routes use the official session resolver and UI keeps one-time secret only
   assert.ok(wiring.includes("getSession: getSessionFromRequest"));
   const ui = readFileSync("src/app/components/integrations/OpenCreditSettingsCard.tsx", "utf8");
   assert.ok(ui.includes("setSetup(null)") && ui.includes("window.location.origin"));
-  assert.ok(ui.includes("Webhook legado:") && ui.includes("Inbox passiva:") && ui.includes("row.passiveInboundEnabled"));
+  assert.ok(ui.includes("Webhook legado:") && ui.includes("OpenCreditPassiveInboundSettings"));
   assert.ok(ui.includes("row.passiveInboundPath") && ui.includes("Copiar URL legada") && ui.includes("Copiar URL passiva"));
   assert.doesNotMatch(ui, /\{\s*passiveInboundEnabled\s*:/);
   assert.ok(!/localStorage|sessionStorage|document\.cookie|console\./.test(ui));
@@ -307,4 +322,103 @@ test("legacy status changes preserve passive enablement in both directions", asy
       assert.equal(f.rows[0].passiveInboundEnabled, passiveInboundEnabled);
     }
   }
+});
+
+test("passive control persists both directions, is idempotent and changes only its flag", async () => {
+  const f = fixture(); const created = await f.service.create(admin.companyId);
+  f.rows[0].providerScope = "synthetic-scope";
+  f.rows[0].materializationEnabled = true; // Independent gate: never cascade a change into materialization.
+  const original = { ...f.rows[0] };
+  for (const passiveInboundEnabled of [true, true, false, false, true]) {
+    const before = { ...f.rows[0] }, count = f.calls.filter(c => c.method === "update").length;
+    const response = await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled, expectedUpdatedAt: before.updatedAt.toISOString() }), context(created.integration.id));
+    assert.equal(response.status, 200); assertNoStore(response);
+    const result = await response.json();
+    assert.equal(result.integration.passiveInboundEnabled, passiveInboundEnabled);
+    assert.deepEqual(f.rows[0], { ...original, passiveInboundEnabled, updatedAt: f.rows[0].updatedAt });
+    assert.equal(f.calls.filter(c => c.method === "update").length, count + Number(before.passiveInboundEnabled !== passiveInboundEnabled));
+    assert.ok(!JSON.stringify(result).includes(created.setupSecret));
+    assert.ok(!JSON.stringify(result).includes(original.webhookSecret));
+  }
+  const writes = f.calls.filter(c => c.method === "update").map(c => c.args as { where: Record<string, unknown>; data: unknown });
+  for (const write of writes) {
+    assert.deepEqual(Object.keys(write.data as object), ["passiveInboundEnabled"]);
+    for (const key of ["companyId", "providerScope", "materializationEnabled", "enabled", "paused", "webhookSecret", "updatedAt", "passiveInboundEnabled"]) assert.ok(key in write.where);
+  }
+  assert.equal(f.calls.some(c => c.method === "lead.updateMany"), false);
+});
+
+test("passive control rejects stale reads and concurrent gate, scope or secret changes", async () => {
+  for (const field of ["enabled", "paused", "materializationEnabled", "providerScope", "webhookSecret", "passiveInboundEnabled", "updatedAt"] as const) {
+    const f = fixture(); const created = await f.service.create(admin.companyId); f.rows[0].providerScope = "synthetic-scope";
+    f.onUpdate(() => { Object.assign(f.rows[0], { [field]: field === "updatedAt" ? new Date(999) : typeof f.rows[0][field] === "boolean" ? !f.rows[0][field] : "changed" }); });
+    const response = await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: true, expectedUpdatedAt: created.integration.updatedAt }), context(created.integration.id));
+    assert.equal(response.status, 409, field);
+  }
+  const f = fixture(); const created = await f.service.create(admin.companyId);
+  const response = await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt: new Date(0).toISOString() }), context(created.integration.id));
+  assert.equal(response.status, 409); assert.equal(f.calls.some(c => c.method === "update"), false);
+});
+
+test("passive enable fails closed for invalid binding or legacy mode; disable works without decrypting", async () => {
+  for (const override of [{ providerScope: null }, { providerScope: "INVALID/SCOPE" }, { enabled: true }, { paused: true }, { webhookSecret: "" }]) {
+    const f = fixture(); const created = await f.service.create(admin.companyId);
+    Object.assign(f.rows[0], { providerScope: "synthetic-scope" }, override);
+    assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: true, expectedUpdatedAt: created.integration.updatedAt }), context(created.integration.id))).status, 409);
+    assert.equal(f.calls.some(c => c.method === "update"), false);
+  }
+  const f = fixture(null);
+  f.rows.push({ id: "existing", companyId: admin.companyId, providerScope: "synthetic-scope", publicWebhookId: "a".repeat(48),
+    enabled: false, paused: false, passiveInboundEnabled: true, materializationEnabled: true,
+    webhookSecret: prepareOpenCreditWebhookSecret("synthetic-secret", encryption), createdAt: new Date(1), updatedAt: new Date(1) });
+  assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: true, expectedUpdatedAt: new Date(1).toISOString() }), context("existing"))).status, 409);
+  assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt: new Date(1).toISOString() }), context("existing"))).status, 200);
+  assert.equal(f.rows[0].materializationEnabled, true);
+});
+
+test("passive commands are admin-only and never accept a caller-supplied tenant or other settings", async () => {
+  for (const session of [null, { ...admin, role: "AGENT" as const }, { ...admin, role: "SUPERVISOR" as const }]) {
+    const f = fixture(encryption, session);
+    assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt: new Date(1).toISOString() }), context("existing"))).status, session ? 403 : 401);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const extra of [{ companyId: "other" }, { providerScope: "other" }, { enabled: false }, { materializationEnabled: false }, { autoStartEnabled: false }]) {
+    const f = fixture();
+    assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt: new Date(1).toISOString(), ...extra }), context("existing"))).status, 400);
+    assert.equal(f.calls.length, 0);
+  }
+  for (const expectedUpdatedAt of ["bad", "2026-01-01", null, 1]) {
+    const f = fixture();
+    assert.equal((await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt }), context("existing"))).status, 400);
+  }
+  const f = fixture(); const other = await f.service.create("other-company"); f.calls.length = 0;
+  for (const response of [await f.handlers.IMPACT(request("GET"), context(other.integration.id)),
+    await f.handlers.PATCH(request("PATCH", { passiveInboundEnabled: false, expectedUpdatedAt: other.integration.updatedAt }), context(other.integration.id))]) assert.equal(response.status, 404);
+  assert.equal(f.calls.some(c => c.method !== "findFirst"), false);
+});
+
+test("impact read is tenant/scope/handoff-bound, read-only, bounded and projects only technical sessions", async () => {
+  const f = fixture(); const created = await f.service.create(admin.companyId); f.rows[0].providerScope = "synthetic-scope";
+  for (let i = 0; i < 22; i++) f.sessions.push({ id: "session-" + i, conversationId: "conversation-" + i, state: "PENDING", deadlineAt: new Date(123) });
+  f.calls.length = 0;
+  const response = await f.handlers.IMPACT(request("GET"), context(created.integration.id));
+  assert.equal(response.status, 200); assertNoStore(response);
+  const result = await response.json();
+  assert.equal(result.sessions.items.length, 20); assert.equal(result.sessions.hasMore, true);
+  const read = f.calls.find(c => c.method === "sessions.findMany")!.args as { where: Record<string, unknown>; select: unknown; take: number };
+  assert.equal(read.where.companyId, admin.companyId); assert.equal(read.where.providerScope, "synthetic-scope");
+  assert.deepEqual(read.where.conversation, { openCreditWhatsappMetas: { some: { companyId: admin.companyId, integrationId: created.integration.id, providerScope: "synthetic-scope", state: "SENT" } } });
+  assert.deepEqual(read.select, { id: true, conversationId: true, state: true, deadlineAt: true });
+  assert.equal(read.take, 21); assert.ok(JSON.stringify(read.where.OR).includes("UNKNOWN"));
+  const alternatives = read.where.OR as Array<{ state: unknown; deadlineAt?: unknown }>;
+  assert.equal(alternatives[0].deadlineAt, undefined); // Unresolved sessions remain visible after their deadline.
+  assert.equal(alternatives[1].state, "COMPLETED"); assert.ok(alternatives[1].deadlineAt);
+  assert.ok(f.calls.every(c => ["findFirst", "sessions.findMany"].includes(c.method)));
+  for (const forbidden of ["protectedFacts", "cpf", "phone", "tokenHash", "authorizationId", created.setupSecret, f.rows[0].webhookSecret]) assert.ok(!JSON.stringify(result).includes(forbidden));
+});
+
+test("impact never broadens scope when integration has no provider binding", async () => {
+  const f = fixture(); const created = await f.service.create(admin.companyId); f.calls.length = 0;
+  assert.deepEqual((await f.service.passiveInboundImpact(admin.companyId, created.integration.id)).sessions, { items: [], hasMore: false });
+  assert.deepEqual(f.calls.map(c => c.method), ["findFirst"]);
 });

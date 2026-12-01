@@ -243,6 +243,22 @@ test("one changed byte and reserialized JSON reject original signature", async (
 for (const header of [null, "", "sha256=x", "sha1=" + "a".repeat(64), "SHA256=" + "a".repeat(64), "sha256=" + "0".repeat(64), "sha256=" + "a".repeat(65)]) test("malformed/missing/wrong signature rejects: " + header, async () => { const f = setup(); assert.equal((await f.send(undefined, header)).status, 403); assert.equal(f.writes(), 0); });
 for (const b of [null, { ...binding, providerScope: null }, { ...binding, providerScope: "" }, { ...binding, providerScope: "bad scope" }, { ...binding, webhookSecret: "" }, { ...binding, passiveInboundEnabled: false }, { ...binding, passiveInboundEnabled: undefined, enabled: true }, { ...binding, passiveInboundEnabled: "true" }]) test("unbound/disabled/secretless integration fails closed: " + JSON.stringify(b), async () => { const f = setup({ binding: b }); assert.equal((await f.send()).status, 403); assert.equal(f.writes(), 0); });
 
+test("after passive disable, repeated signed deliveries are rejected without another persistence attempt", async () => {
+  const current = { ...binding };
+  const f = setup({}, { lookup: async () => current });
+  const raw = Buffer.from(JSON.stringify(payload())), signature = sign(raw);
+  assert.equal((await f.send(raw, signature)).status, 200);
+  assert.equal(f.writes(), 1);
+  current.passiveInboundEnabled = false;
+  for (let i = 0; i < 3; i++) {
+    const response = await f.send(raw, signature);
+    assert.equal(response.status, 403);
+    assert.deepEqual(await response.json(), { code: "INTEGRATION_UNAVAILABLE" });
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(f.writes(), 1);
+  }
+});
+
 for (const enabled of [false, true]) test("legacy enabled=" + enabled + " does not gate explicitly enabled passive inbound", async () => {
   const f = setup({ binding: { ...binding, enabled } });
   assert.equal((await f.send()).status, 200); assert.equal(f.writes(), 1);
