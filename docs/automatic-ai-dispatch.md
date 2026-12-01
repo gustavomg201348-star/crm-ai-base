@@ -2,7 +2,7 @@
 
 The automatic reply service captures the current authority generation before
 preparing a response. Immediately before transport invocation it enters a
-single, non-retrying dispatch transaction.
+single, non-retrying Serializable dispatch transaction on either database provider.
 
 On PostgreSQL the guard locks the conversation row in the same order as the
 human adapter, then locks any existing authority row through `authorityStorage`.

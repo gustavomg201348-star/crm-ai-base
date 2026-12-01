@@ -72,8 +72,7 @@ export async function prepareAutomaticAiDispatch(database: AuthorityDatabase, sc
           const pending = input.send(contact.phone);
           void pending.catch(() => {}); // also absorb rejection if COMMIT itself fails
           return { pending };
-        }, { isolationLevel: database.provider === "postgresql" ? Prisma.TransactionIsolationLevel.ReadCommitted
-          : Prisma.TransactionIsolationLevel.Serializable, maxWait: 2000, timeout: 5000 });
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 2000, timeout: 5000 });
         return { value: await dispatched.pending };
       } catch (error) {
         if (error instanceof AuthorityError && error.code === "AUTO_DISPATCH_DENIED") return null;
