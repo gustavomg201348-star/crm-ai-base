@@ -20,6 +20,7 @@ import { conversationInclude, mapConversation } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { cltBlocksAiSend } from "./chatbot-clt-outbound-policy";
 import { resolveCltCheckAutoReply } from "./company-ai-settings";
+import { prepareAutomaticAiDispatch } from "./automatic-ai-dispatch";
 import { readMetaMessageId, sendMetaTextMessage } from "@/lib/meta-whatsapp";
 import { openCreditWhatsappCanAutoReply, prepareOpenCreditWhatsappAiReply, prepareOpenCreditCrmDirectAiReply } from "./opencredit-whatsapp-ai";
 import { classifyOpenCreditTemplateButton, OPEN_CREDIT_BLOCK_FIRST_REPLY, OPEN_CREDIT_CHECK_FIRST_REPLY } from "./opencredit-whatsapp-button-policy";
@@ -726,6 +727,8 @@ export async function maybeSendAutomaticAiReply({
       : null;
   if (bridge && !attempt) { gate("OPENCREDIT_BRIDGE_PREPARE_DENIED"); return null; }
   try {
+    const dispatchChannelId = conversation.channelId ?? (await getConversationIntegration({ companyId, conversationId })).channel.id;
+    const dispatch = await prepareAutomaticAiDispatch(authorityDb, { companyId, conversationId, channelId: dispatchChannelId });
     const cltEnabled = !!attempt && cltFeatureEnabled && !fixedButtonReply;
     const clt = cltEnabled ? await (await import("./opencredit-ai-simulation.service")).runOpenCreditAiSimulation(prisma, attempt.context, {
       log: event => console.info(JSON.stringify(event)),
@@ -761,13 +764,24 @@ export async function maybeSendAutomaticAiReply({
       gate("PROSPECTA_CLT_CHECK_REPLY_DISABLED");
       return null;
     }
-    clt?.onAuthorized?.();
-    const metaResponse = await sendMetaTextMessage({
-      phoneNumberId: channel.phoneNumberId!,
-      accessToken: channel.accessToken!,
-      to: attempt?.destination ?? conversation.contact.phone,
-      body: suggestion.suggestedReply
+    const dispatched = await dispatch.dispatch({
+      channel, policy: replyPolicy,
+      ...(attempt ? { expectedDestination: attempt.destination } : {}),
+      validate: async tx => {
+        if (buttonAction === "CHECK" && !await validateCheckReply(tx)) return false;
+        const latest = await tx.conversationInboundEvent.findFirst({ where: { companyId, conversationId,
+          channelId: channel.id, provenanceKind: "META_WEBHOOK_HMAC_SHA256_VERIFIED", provenanceVersion: 1 },
+          orderBy: { sequence: "desc" }, select: { id: true } });
+        return (latest?.id ?? null) === (latestVerifiedInbound?.id ?? null);
+      },
+      send: destination => {
+        clt?.onAuthorized?.();
+        return sendMetaTextMessage({ phoneNumberId: channel.phoneNumberId!, accessToken: channel.accessToken!,
+          to: attempt?.destination ?? destination, body: suggestion.suggestedReply });
+      }
     });
+    if (!dispatched) { gate("DISPATCH_AUTHORIZATION_LOST"); await attempt?.cancel(); return null; }
+    const metaResponse = dispatched.value;
     const providerMessageId = readMetaMessageId(metaResponse);
     if (attempt && !providerMessageId) { await attempt.finish("UNKNOWN"); return null; }
 
