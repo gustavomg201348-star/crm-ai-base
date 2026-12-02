@@ -554,7 +554,7 @@ jobs:
           echo 'CREATE DATABASE qevora_manual_text_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
           export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_manual_text_test?schema=public
           npm run prisma:migrate:prod
-          node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-text-intent-client.test.ts src/lib/manual-text-delivery-postgres.integration.ts
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-text-intent-client.test.ts src/lib/manual-text-delivery-postgres.integration.ts src/lib/rate-limit-routes.test.ts src/lib/message-reply-outbound.test.ts
 
       - name: Create dedicated disposable shadow template
         run: echo 'CREATE DATABASE qevora_shadow_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
