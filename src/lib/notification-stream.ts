@@ -7,7 +7,8 @@ type Client = {
   id: string;
   companyId: string;
   userId: string;
-  send: (event: string, payload: unknown) => void;
+  send: (event: string, payload: unknown) => void | Promise<void>;
+  onError?: () => void | Promise<void>;
 };
 
 const globalForNotifications = globalThis as typeof globalThis & {
@@ -32,22 +33,30 @@ function clientCanReceive(
 
 export function registerNotificationClient({
   session,
-  send
+  send,
+  onError
 }: {
   session: SessionUser;
   send: Client["send"];
+  onError?: Client["onError"];
 }) {
   const id = crypto.randomUUID();
   clients.set(id, {
     id,
     companyId: session.companyId,
     userId: session.id,
-    send
+    send,
+    onError
   });
 
   return () => {
     clients.delete(id);
   };
+}
+
+function removeFailedClient(client: Client) {
+  if (!clients.delete(client.id)) return;
+  try { void Promise.resolve(client.onError?.()).catch(() => {}); } catch { /* cleanup cannot interrupt publication */ }
 }
 
 export function publishInboundNotification({
@@ -60,8 +69,11 @@ export function publishInboundNotification({
   notification: NotificationPayload;
 }) {
   Array.from(clients.values()).forEach((client) => {
-    if (clientCanReceive(client, companyId, userId)) {
-      client.send("new_inbound_message", notification);
+    if (clients.has(client.id) && clientCanReceive(client, companyId, userId)) {
+      try {
+        const pending = client.send("new_inbound_message", notification);
+        if (pending) void Promise.resolve(pending).catch(() => removeFailedClient(client));
+      } catch { removeFailedClient(client); }
     }
   });
 }

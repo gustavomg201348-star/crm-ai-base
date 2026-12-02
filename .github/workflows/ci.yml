@@ -184,6 +184,9 @@ jobs:
       - name: Validate durable conversation inbound event contract
         run: npx --yes tsx@4.20.6 src/lib/conversation-inbound-event.test.ts
 
+      - name: Validate SSE session revalidation, subscriber isolation and cleanup
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/notification-stream.test.ts src/lib/notification-stream-connection.test.ts src/lib/revocable-session.test.ts
+
       - name: Validate authenticated inbound provenance boundary and static guards
         run: npx --yes tsx@4.20.6 src/lib/meta-inbound-provenance.test.ts
 
