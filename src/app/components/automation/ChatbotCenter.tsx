@@ -1,11 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { Bot, GitBranch, History, RefreshCw } from "lucide-react";
 import clsx from "clsx";
 import type { ChatbotCenterData } from "@/lib/chatbot-center";
 import type { ChatbotDefinition } from "@/lib/chatbot-definition";
 import { setCampaignChatbotEnabled } from "./CampaignChatbotControl";
+
+const ChatbotFlowViewer = dynamic(() => import("./chatbot-visual/ChatbotFlowViewer"), {
+  ssr: false,
+  loading: () => <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-white/95 text-sm text-slate-600">Carregando visualizador...</div>
+});
 
 const card = "rounded-2xl border border-line bg-white p-4 shadow-soft sm:p-5";
 const compactButton = "rounded-xl border border-line px-3 py-2 text-sm font-semibold disabled:opacity-50";
@@ -26,8 +32,15 @@ const sessionLabels: Record<string, string> = {
 const stepName = (id: string) => stepLabels[id] ?? id.replace(/[-_]/g, " ");
 const dateFormat = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 
-function FlowDetails({ definition, title }: { definition: ChatbotDefinition; title: string }) {
+function FlowDetails({ definition, title, flowName, versionLabel, triggerLabel }: {
+  definition: ChatbotDefinition; title: string; flowName: string; versionLabel: string; triggerLabel: string;
+}) {
+  const [viewing, setViewing] = useState(false);
   return (
+    <>
+    <button type="button" className="mb-2 inline-flex items-center gap-2 rounded border border-line px-3 py-2 text-sm font-semibold text-brand hover:bg-blue-50"
+      onClick={() => setViewing(true)} aria-label={`Visualizar fluxo: ${flowName}`}><GitBranch className="h-4 w-4" />Visualizar fluxo</button>
+    {viewing && <ChatbotFlowViewer definition={definition} flowName={flowName} versionLabel={versionLabel} triggerLabel={triggerLabel} onClose={() => setViewing(false)} />}
     <details className="rounded-xl border border-line bg-slate-50">
       <summary className="cursor-pointer px-3 py-2.5 text-sm font-semibold text-brand">{title}</summary>
       <ol className="divide-y divide-slate-200 border-t border-line px-3">
@@ -53,6 +66,7 @@ function FlowDetails({ definition, title }: { definition: ChatbotDefinition; tit
         ))}
       </ol>
     </details>
+    </>
   );
 }
 
@@ -179,7 +193,8 @@ export function ChatbotCenter() {
             <div className="flex items-center gap-2"><GitBranch className="h-4 w-4 text-brand" aria-hidden="true" /><h3 className="text-base font-bold text-slate-950">Fluxos</h3></div>
             <p className="mt-2 text-sm text-slate-600">No fluxo comercial CLT, a campanha define Conferir ou Verificar como gatilho. O clique deve corresponder ao template enviado. Ao concluir, a conversa segue para a fila humana.</p>
             <div className="mt-3 space-y-2">
-              <FlowDetails definition={data.cltDefinition} title="Ver fluxo comercial CLT" />
+              <FlowDetails definition={data.cltDefinition} title="Ver fluxo comercial CLT" flowName="Qualificação comercial CLT" versionLabel="Modelo de referência"
+                triggerLabel="Template de campanha: Conferir ou Verificar. A ativação depende do vínculo existente." />
               {data.flows.length === 0 && <p className="text-sm text-slate-600">Nenhum fluxo publicado para esta empresa.</p>}
               {data.flows.map((flow) => (
                 <div key={flow.id} className="rounded-xl border border-line px-3 py-2.5">
@@ -188,7 +203,8 @@ export function ChatbotCenter() {
                     <p className="mt-1 break-words text-xs text-slate-600">{campaignNamesByFlow.get(flow.id)?.join(" · ")}</p>
                   )}
                   <p className="my-1 text-xs text-slate-600">{flow.version ? "Versão publicada " + flow.version : "Sem versão publicada"} · {flow.isActive ? "Habilitado" : "Desabilitado"}</p>
-                  {flow.definition && <FlowDetails definition={flow.definition} title="Ver versão publicada" />}
+                  {flow.definition && <FlowDetails definition={flow.definition} title="Ver versão publicada" flowName={flow.name} versionLabel={`Publicada v${flow.version}`}
+                    triggerLabel={data.campaigns.some(binding => binding.flowId === flow.id) ? `Template de campanha: ${Array.from(new Set(data.campaigns.filter(binding => binding.flowId === flow.id).map(binding => binding.optionId === "CONFERIR" ? "Conferir" : "Verificar"))).join(" / ")}` : "Nenhum gatilho vinculado nesta Central."} />}
                   {flow.version && !flow.definition && <p className="text-xs text-slate-600">Visualização da versão indisponível.</p>}
                 </div>
               ))}
