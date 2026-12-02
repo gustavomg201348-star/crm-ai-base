@@ -87,6 +87,17 @@ test("real private PostgreSQL pool cannot starve either legacy text route, even 
           };
           class InvalidMessageReplyError extends Error {}
           const mocks: Record<string, unknown> = {
+            "@/lib/manual-text-delivery-response": { manualTextDeliveryErrorResponse: () => null },
+            "@/lib/manual-text-delivery": { createManualTextDelivery: (_database: unknown, _transport: unknown,
+              dispatchObserver: (input: Parameters<typeof observe>[1]) => void) => ({ send: async () => {
+                await cltOutbound.withCltHumanSend(db, { companyId: authority.companyId, channelId: authority.channelId,
+                  conversationId: authority.conversationId }, actor.id, async () => {
+                  dispatchObserver({ companyId: authority.companyId, channelId: authority.channelId, conversationId: authority.conversationId,
+                    actorUserId: actor.id, assignedUserId: actor.id, source: category === "channels" ? "CHANNEL_TEXT" : "CONVERSATION_TEXT", intentId: null });
+                  sends++; return {};
+                });
+                await persist(); return { conversation: mapConversation(conversation) };
+              } }) },
             "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), init) } },
             "@/lib/auth": { getSessionFromRequest: async () => ({ id: authority.ownerUserId, companyId: authority.companyId, role: "ADMIN" }) },
             "@/lib/authority-text-shadow-runtime": { observeTextOutboundAuthority: observe },

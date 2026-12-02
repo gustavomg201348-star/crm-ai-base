@@ -11,6 +11,7 @@ import {
   useState
 } from "react";
 import NextImage from "next/image";
+import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
 import clsx from "clsx";
 import {
   aiActions,
@@ -1637,6 +1638,10 @@ export default function Home() {
   const [collapsedNavigationGroups, setCollapsedNavigationGroups] = useState<Record<string, boolean>>({});
   const [session, setSession] = useState<Session | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
+  const textIntents = useMemo(() => new ManualTextIntentController(
+    `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`, () => window.sessionStorage
+  ), [session?.company.id, session?.user.id]);
+  const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ conversationId: string; message: string } | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [kanbanStages, setKanbanStages] = useState<KanbanStage[]>([]);
   const [conversationList, setConversationList] = useState<ConversationRow[]>([]);
@@ -1862,6 +1867,13 @@ export default function Home() {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [retirementLoading, setRetirementLoading] = useState(false);
   const [appError, setAppError] = useState("");
+  useEffect(() => {
+    if (active !== "atendimento" || !selectedConversation?.id) return;
+    try {
+      if (textIntents.peek(selectedConversation.id)) setTextDeliveryNotice({ conversationId: selectedConversation.id,
+        message: "Há uma intenção anterior pendente nesta conversa. Verifique o resultado antes de repetir o envio." });
+    } catch { setAppError("Não foi possível consultar a intenção de envio desta sessão."); }
+  }, [active, selectedConversation?.id, textIntents]);
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -3382,6 +3394,7 @@ export default function Home() {
     body: string,
     replyToMessageId?: string
   ) {
+    return textIntents.run(conversationId, async intentId => {
     const messageBody = body.trim();
     const now = new Date().toISOString();
     const conversation =
@@ -3416,7 +3429,7 @@ export default function Home() {
         lastMessage: messageBody
       },
       lastMessage: {
-        id: `optimistic-${now}`,
+        id: `optimistic-${intentId}`,
         direction: "outbound",
         body: messageBody,
         createdAt: now,
@@ -3426,7 +3439,7 @@ export default function Home() {
       messages: [
         ...conversation.messages,
         {
-          id: `optimistic-${now}`,
+          id: `optimistic-${intentId}`,
           direction: "outbound",
           body: messageBody,
           createdAt: now,
@@ -3449,6 +3462,7 @@ export default function Home() {
                 conversationId,
                 to: conversation.contact.phone,
                 body: messageBody,
+                intentId,
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
             })
@@ -3457,6 +3471,7 @@ export default function Home() {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 body: messageBody,
+                intentId,
                 direction: "outbound",
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
@@ -3466,7 +3481,8 @@ export default function Home() {
         const data = (await response.json().catch(() => null)) as
           | { error?: string }
           | null;
-        setAppError(data?.error ?? "Nao foi possivel enviar mensagem.");
+        const notice = data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir.";
+        setAppError(""); setTextDeliveryNotice({ conversationId, message: notice });
         mergeConversation(conversation, "send-message-rollback");
         await refreshConversation(conversationId);
         return false;
@@ -3474,17 +3490,42 @@ export default function Home() {
 
       const data = (await response.json()) as { conversation: ConversationRow };
       mergeConversation(data.conversation, "send-message-response");
+      textIntents.complete(conversationId); setTextDeliveryNotice(null); setAppError("");
       return true;
-    } catch (error) {
-      setAppError(
-        error instanceof Error ? error.message : "Nao foi possivel enviar mensagem."
-      );
+    } catch {
+      setAppError("");
+      setTextDeliveryNotice({ conversationId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
       mergeConversation(conversation, "send-message-rollback");
       await refreshConversation(conversationId);
       return false;
     }
+    }).catch(() => { setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente."); return false; });
   }
 
+  async function verifyPendingText() {
+    const conversationId = selectedConversation?.id;
+    if (!conversationId) return;
+    try {
+      if (!textIntents.peek(conversationId)) return;
+      await textIntents.run(conversationId, async intentId => {
+        const response = await fetch(`/api/conversations/${conversationId}/messages`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) });
+        const data = await response.json().catch(() => null) as { conversation?: ConversationRow; error?: string } | null;
+        if (response.ok && data?.conversation) {
+          mergeConversation(data.conversation, "manual-text-reconciled"); textIntents.complete(conversationId);
+          setTextDeliveryNotice(null); setAppError(""); return true;
+        }
+        setTextDeliveryNotice({ conversationId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." }); return false;
+      });
+    } catch { setAppError("Não foi possível verificar o envio. A intenção anterior foi preservada."); }
+  }
+
+  function startAnotherTextIntent() {
+    const conversationId = selectedConversation?.id;
+    if (!conversationId || !window.confirm("A mensagem anterior pode ter sido aceita. Uma nova intenção pode duplicá-la. Continue apenas se deseja um novo envio independente.")) return;
+    try { textIntents.abandon(conversationId); setTextDeliveryNotice(null); setAppError(""); }
+    catch { setAppError("Aguarde a solicitação em andamento antes de criar outra intenção."); }
+  }
   async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false) {
     const formData = new FormData();
     formData.set("file", file);
@@ -4450,6 +4491,15 @@ export default function Home() {
           {appError && (
             <div className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               {appError}
+            </div>
+          )}
+          {active === "atendimento" && textDeliveryNotice && textDeliveryNotice.conversationId === selectedConversation?.id && (
+            <div role="status" className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p>{textDeliveryNotice.message}</p>
+              <div className="mt-2 flex flex-wrap gap-3">
+                <button type="button" className="font-semibold underline" onClick={() => void verifyPendingText()}>Verificar envio sem reenviar</button>
+                <button type="button" className="underline" onClick={startAnotherTextIntent}>Criar outra intenção de envio</button>
+              </div>
             </div>
           )}
           {active === "dashboard" && (

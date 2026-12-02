@@ -109,6 +109,38 @@ model ConversationAuthority {
   @@index([companyId, channelId, state])
 }
 
+model ManualTextSendIntent {
+  id String @id @default(cuid())
+  companyId String
+  actorUserId String
+  intentId String
+  channelId String
+  conversationId String?
+  contactId String?
+  fingerprint String
+  destinationDigest String
+  body String
+  replySnapshot String?
+  status String @default("PREPARED")
+  attempts Int @default(0)
+  dispatchToken String?
+  dispatchStartedAt DateTime?
+  providerMessageId String?
+  messageId String? @unique
+  lastErrorCode String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  actor User @relation(fields: [companyId, actorUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  channel Channel @relation(fields: [companyId, channelId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  contact Contact? @relation(fields: [companyId, contactId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  message Message? @relation(fields: [messageId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  @@unique([companyId, intentId])
+  @@unique([companyId, channelId, providerMessageId])
+  @@index([companyId, conversationId, status])
+}
+
 model OutboundOperation {
   openCreditWhatsappHandoffs OpenCreditWhatsappHandoff[]
   id                 String @id @default(cuid())
@@ -348,6 +380,7 @@ model ChatbotOutbox {
 
 
 model Company {
+  manualTextSendIntents ManualTextSendIntent[]
   openCreditConsumerAuthorizations OpenCreditConsumerAuthorization[]
   openCreditCltPrequalifications OpenCreditCltPrequalification[]
   id            String          @id @default(cuid())
@@ -699,6 +732,7 @@ model RateLimitBucket {
 }
 
 model Channel {
+  manualTextSendIntents ManualTextSendIntent[]
   openCreditWhatsappConfigs OpenCreditWhatsappConfig[]
   openCreditWhatsappHandoffs OpenCreditWhatsappHandoff[]
   openCreditMaterializations OpenCreditLeadMaterialization[]
@@ -795,6 +829,7 @@ model MediaAsset {
 }
 
 model User {
+  manualTextSendIntents ManualTextSendIntent[]
   openCreditWhatsappConfigs OpenCreditWhatsappConfig[]
   openCreditConsumerAuthorizationChanges OpenCreditConsumerAuthorization[] @relation("ConsumerAuthorizationChangedBy")
   openCreditConsumerAuthorizationEvents OpenCreditConsumerAuthorizationEvent[] @relation("ConsumerAuthorizationEventActor")
@@ -918,6 +953,7 @@ model NextBestActionEvent {
 }
 
 model Contact {
+  manualTextSendIntents ManualTextSendIntent[]
   cltAiSimulations OpenCreditAiSimulation[]
   openCreditCltPrequalifications OpenCreditCltPrequalification[]
   openCreditWhatsappHandoffs OpenCreditWhatsappHandoff[]
@@ -1213,6 +1249,7 @@ model PipelineStage {
 }
 
 model Conversation {
+  manualTextSendIntents ManualTextSendIntent[]
   cltAiSimulations OpenCreditAiSimulation[]
   openCreditCltPrequalifications OpenCreditCltPrequalification[]
   openCreditWhatsappSources OpenCreditWhatsappHandoff[] @relation("OpenCreditWhatsappSource")
@@ -1282,6 +1319,7 @@ model ConversationTag {
 }
 
 model Message {
+  manualTextSendIntent ManualTextSendIntent?
   id                String       @id @default(cuid())
   conversationId    String
   replyToMessageId String?

@@ -143,12 +143,13 @@ test("browser fornece somente ID interno e rotas persistem o novo wamid com o re
   assert.match(page, /replyToMessageId/);
   assert.doesNotMatch(page, /replyToProviderMessageId\s*:/);
   for (const route of [channelRoute, conversationRoute]) {
-    assert.match(route, /resolveOutboundReplyContext/);
-    assert.match(route, /contextMessageId: reply\?\.contextMessageId/);
-    assert.match(route, /providerMessageId/);
+    assert.match(route, /createManualTextDelivery/);
+    assert.match(route, /replyToMessageId/);
+    assert.match(route, /intentId/);
   }
-  assert.ok(
-    conversationRoute.indexOf("const sent = await sendMetaTextMessage") <
-      conversationRoute.indexOf("const updated = await saveOutboundMessage")
-  );
+  const delivery = readFileSync("src/lib/manual-text-delivery.ts", "utf8");
+  assert.match(delivery, /resolveOutboundReplyContext/);
+  assert.match(delivery, /contextMessageId: reply\?\.contextMessageId/);
+  assert.match(delivery, /providerMessageId/);
+  assert(delivery.indexOf('status: "DISPATCHING", dispatchToken: token') < delivery.indexOf("await transport("));
 });
