@@ -15,7 +15,7 @@ export function stepConnections(step: ChatbotStep): Array<{ target: string; labe
 
 export function connectionHandle(kind: LinkData["kind"], index: number) { return `${kind}:${index}`; }
 
-function edge(source: string, target: string, kind: LinkData["kind"], index: number, label: string): FlowEdge {
+export function createVisualEdge(source: string, target: string, kind: LinkData["kind"], index: number, label: string): FlowEdge {
   return { id: JSON.stringify([source, kind, index]), source, target, sourceHandle: connectionHandle(kind, index),
     targetHandle: "in", data: { kind, index }, label, type: "smoothstep", reconnectable: false,
     style: { stroke: kind === "otherwise" ? "#64748b" : kind === "branch" ? "#a16207" : "#94a3b8", strokeWidth: 1.5 },
@@ -28,8 +28,8 @@ export function definitionToVisualGraph(input: unknown): VisualGraph {
   return { schemaVersion: 1, nodes: [
     { id: VISUAL_TRIGGER_ID, type: "trigger", position: { x: 0, y: 0 }, draggable: true, data: { kind: "trigger" } },
     ...definition.steps.map((step, order): FlowNode => ({ id: step.id, type: "step", position: { x: 0, y: 0 }, data: { kind: "step", step, order } }))
-  ], edges: [edge(VISUAL_TRIGGER_ID, definition.entryStepId, "trigger", 0, "Inicio"),
-    ...definition.steps.flatMap(step => stepConnections(step).map(link => edge(step.id, link.target, link.kind, link.index, link.label)))] };
+  ], edges: [createVisualEdge(VISUAL_TRIGGER_ID, definition.entryStepId, "trigger", 0, "Inicio"),
+    ...definition.steps.flatMap(step => stepConnections(step).map(link => createVisualEdge(step.id, link.target, link.kind, link.index, link.label)))] };
 }
 
 // Layout is never serialized into the executable contract. Edges, not cached next fields, determine destinations.

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Bot, GitBranch, History, RefreshCw } from "lucide-react";
+import { Bot, GitBranch, History, Pencil, RefreshCw } from "lucide-react";
 import clsx from "clsx";
 import type { ChatbotCenterData } from "@/lib/chatbot-center";
 import type { ChatbotDefinition } from "@/lib/chatbot-definition";
@@ -11,6 +11,10 @@ import { setCampaignChatbotEnabled } from "./CampaignChatbotControl";
 const ChatbotFlowViewer = dynamic(() => import("./chatbot-visual/ChatbotFlowViewer"), {
   ssr: false,
   loading: () => <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-white/95 text-sm text-slate-600">Carregando visualizador...</div>
+});
+const ChatbotFlowEditor = dynamic(() => import("./chatbot-visual/ChatbotFlowEditor"), {
+  ssr: false,
+  loading: () => <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-white/95 text-sm text-slate-600">Carregando editor local...</div>
 });
 
 const card = "rounded-2xl border border-line bg-white p-4 shadow-soft sm:p-5";
@@ -36,11 +40,15 @@ function FlowDetails({ definition, title, flowName, versionLabel, triggerLabel }
   definition: ChatbotDefinition; title: string; flowName: string; versionLabel: string; triggerLabel: string;
 }) {
   const [viewing, setViewing] = useState(false);
+  const [editing, setEditing] = useState(false);
   return (
     <>
     <button type="button" className="mb-2 inline-flex items-center gap-2 rounded border border-line px-3 py-2 text-sm font-semibold text-brand hover:bg-blue-50"
       onClick={() => setViewing(true)} aria-label={`Visualizar fluxo: ${flowName}`}><GitBranch className="h-4 w-4" />Visualizar fluxo</button>
+    <button type="button" className="mb-2 ml-2 inline-flex items-center gap-2 rounded border border-line px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+      onClick={() => setEditing(true)} aria-label={`Editar cópia: ${flowName}`}><Pencil className="h-4 w-4" />Editar cópia</button>
     {viewing && <ChatbotFlowViewer definition={definition} flowName={flowName} versionLabel={versionLabel} triggerLabel={triggerLabel} onClose={() => setViewing(false)} />}
+    {editing && <ChatbotFlowEditor definition={definition} flowName={flowName} versionLabel={versionLabel} triggerLabel={triggerLabel} onClose={() => setEditing(false)} />}
     <details className="rounded-xl border border-line bg-slate-50">
       <summary className="cursor-pointer px-3 py-2.5 text-sm font-semibold text-brand">{title}</summary>
       <ol className="divide-y divide-slate-200 border-t border-line px-3">
