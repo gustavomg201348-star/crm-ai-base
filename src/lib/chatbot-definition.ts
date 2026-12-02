@@ -36,7 +36,7 @@ function id(value: unknown): asserts value is string {
 export function validateChatbotDefinition(input: unknown): ChatbotDefinition {
   let serialized: string;
   try { serialized = JSON.stringify(input); } catch { return fail(); }
-  if (!serialized || Buffer.byteLength(serialized) > 65536) return fail();
+  if (!serialized || new TextEncoder().encode(serialized).byteLength > 65536) return fail();
   const definition = record(JSON.parse(serialized));
   keys(definition, ["schemaVersion", "entryStepId", "steps"]);
   if (definition.schemaVersion !== 1) fail();
