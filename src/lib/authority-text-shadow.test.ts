@@ -164,6 +164,16 @@ async function routeScenario(channel: boolean, mode: "OFF" | "SHADOW", row: Shad
     conversation: { update: async () => conversation } };
   class InvalidMessageReplyError extends Error {}
   const mocks = {
+    "@/lib/manual-text-delivery-response": { manualTextDeliveryErrorResponse: () => null },
+    "@/lib/manual-text-delivery": { createManualTextDelivery: (_db: unknown, _transport: unknown,
+      dispatchObserver: (scope: typeof context) => void) => ({ send: async (input: { session: { id: string; companyId: string }; channelId: string; conversationId: string }) => {
+        assert.equal(input.session.companyId, context.companyId); assert.equal(input.session.id, context.actorUserId);
+        assert.equal(input.channelId, context.channelId); assert.equal(input.conversationId, context.conversationId);
+        dispatchObserver({ ...context, companyId: input.session.companyId, actorUserId: input.session.id,
+          channelId: input.channelId, conversationId: input.conversationId });
+        effects.push("meta"); if (options.failed) throw new Error("fake failure");
+        effects.push("message"); return { conversation };
+      } }) },
     "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => new Response(JSON.stringify(body), init) } },
     "@/lib/auth": { getSessionFromRequest: async () => ({ id: "actor", companyId: "company", role: "AGENT" }) },
     "@/lib/authority-text-shadow-runtime": { observeTextOutboundAuthority: observe },

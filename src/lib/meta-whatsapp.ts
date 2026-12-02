@@ -272,19 +272,22 @@ export async function sendMetaTextMessage({
   accessToken,
   to,
   body,
-  contextMessageId
+  contextMessageId,
+  signal
 }: {
   phoneNumberId: string;
   accessToken: string;
   to: string;
   body: string;
   contextMessageId?: string | null;
+  signal?: AbortSignal;
 }) {
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const response = await fetch(
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
     {
       method: "POST",
+      ...(signal ? { signal } : {}),
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json"

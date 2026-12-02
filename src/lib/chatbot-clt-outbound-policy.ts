@@ -51,13 +51,14 @@ export async function requireCltHumanSend(db: Reader, scope: AuthorityScope, use
   return Boolean(protectedConversation);
 }
 
-export async function withCltHumanSend<T>(db: PrismaClient, scope: AuthorityScope, userId: string, send: () => Promise<T>): Promise<T> {
+export async function withCltHumanSend<T>(db: PrismaClient, scope: AuthorityScope, userId: string, send: () => Promise<T>,
+  delivery?: { logicalKey: string }): Promise<T> {
   if (!await requireCltHumanSend(db, scope, userId)) return send();
   const database = { db, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" as const : "sqlite" as const };
   const storage = authorityStorage(database);
   const authority = conversationAuthorityTransactionCore(database);
   const outbound = createOutboundOperationService(database);
-  const logicalKey = "clt:human:" + randomUUID();
+  const logicalKey = delivery?.logicalKey ?? "clt:human:" + randomUUID();
   let permit: { operationId: string; token: string } | undefined;
   try {
     const current = await storage.transaction(async tx => {

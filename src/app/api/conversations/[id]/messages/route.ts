@@ -1,23 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { isOpenCreditConversation, openCreditChannelRef, OpenCreditTransportBlockedError } from "@/lib/conversation-channel.service";
 import { getSessionFromRequest } from "@/lib/auth";
-import { CltPilotSendConflict, withCltHumanSend } from "@/lib/chatbot-clt-outbound-policy";
+import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
+import { createManualTextDelivery } from "@/lib/manual-text-delivery";
+import { manualTextDeliveryErrorResponse } from "@/lib/manual-text-delivery-response";
 import { observeTextOutboundAuthority } from "@/lib/authority-text-shadow-runtime";
 import { createActivity } from "@/lib/activities";
-import {
-  getConversationIntegration,
-  saveOutboundMessage
-} from "@/lib/conversation-message.service";
+import { getConversationIntegration } from "@/lib/conversation-message.service";
 import { conversationInclude, mapConversation } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
-import { readMetaMessageId, sendMetaTextMessage } from "@/lib/meta-whatsapp";
-import {
-  InvalidMessageReplyError,
-  resolveOutboundReplyContext
-} from "@/lib/outbound-message-reply";
+
+import { InvalidMessageReplyError } from "@/lib/outbound-message-reply";
 import { canAccessConversation } from "@/lib/permissions";
-import { digitsOnlyPhone } from "@/lib/phone-normalization.service";
+
 import { safeLogError } from "@/lib/safe-logger";
 import { enforceRateLimits, rateLimitPolicies } from "@/lib/rate-limit";
 import { createInboundMessageWithDurableEvent, inboundEventTransaction } from "@/lib/conversation-inbound-event";
@@ -39,12 +35,14 @@ export async function POST(request: NextRequest, context: RouteContext) {
           body?: string;
           direction?: "inbound" | "outbound";
           replyToMessageId?: string;
+          intentId?: string;
+          reconcileOnly?: boolean;
         }
       | null;
 
     const messageBody = body?.body?.trim();
 
-    if (!messageBody) {
+    if (!messageBody && !body?.reconcileOnly) {
       return NextResponse.json({ error: "Mensagem vazia." }, { status: 400 });
     }
 
@@ -80,43 +78,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
       ]);
       if (limited) return limited;
 
-      const { conversation: integrationConversation, channel } =
-        await getConversationIntegration({
-          conversationId: conversation.id,
-          companyId: session.companyId
-        });
-      const reply = await resolveOutboundReplyContext({
-        replyToMessageId: body?.replyToMessageId,
-        companyId: session.companyId,
-        conversationId: conversation.id,
-        channelId: channel.id
+      const existingIntent = typeof body?.intentId === "string" ? await prisma.manualTextSendIntent.findUnique({
+        where: { companyId_intentId: { companyId: session.companyId, intentId: body.intentId.toLowerCase() } }, select: { channelId: true }
+      }) : null;
+      const channel = existingIntent ? { id: existingIntent.channelId }
+        : (await getConversationIntegration({ conversationId: conversation.id, companyId: session.companyId })).channel;
+      const result = await createManualTextDelivery({ db: prisma,
+        provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }, undefined,
+        scope => observeTextOutboundAuthority(request, { ...scope, source: "CONVERSATION_TEXT" })).send({
+        session, conversationId: conversation.id, channelId: channel.id, body: messageBody,
+        intentId: body?.intentId, replyToMessageId: body?.replyToMessageId, reconcileOnly: body?.reconcileOnly === true
       });
-      const sent = await withCltHumanSend(prisma, { companyId: session.companyId, channelId: channel.id,
-        conversationId: conversation.id }, session.id, () => {
-        observeTextOutboundAuthority(request, {
-          companyId: session.companyId, channelId: channel.id, conversationId: integrationConversation.id,
-          actorUserId: session.id, assignedUserId: integrationConversation.agentId,
-          source: "CONVERSATION_TEXT", intentId: null
-        });
-        return sendMetaTextMessage({
-          phoneNumberId: channel.phoneNumberId!,
-          accessToken: channel.accessToken!,
-          to: digitsOnlyPhone(integrationConversation.contact.phone),
-          body: messageBody,
-          contextMessageId: reply?.contextMessageId
-        });
-      });
-      const updated = await saveOutboundMessage({
-        conversationId: conversation.id,
-        userId: session.id,
-        body: messageBody,
-        providerMessageId: readMetaMessageId(sent),
-        reply: reply?.fields
-      });
-
-      return NextResponse.json({ conversation: updated });
+      return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
     }
-
+    if (!messageBody) return NextResponse.json({ error: "Mensagem vazia." }, { status: 400 });
     const updated = await inboundEventTransaction(prisma, async (tx) => {
       const now = new Date();
 
@@ -165,6 +140,8 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     return NextResponse.json({ conversation: mapConversation(updated) });
   } catch (error) {
+    const deliveryError = manualTextDeliveryErrorResponse(error);
+    if (deliveryError) return deliveryError;
     if (error instanceof CltPilotSendConflict) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     if (error instanceof OpenCreditTransportBlockedError) return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
     if (error instanceof InvalidMessageReplyError) {

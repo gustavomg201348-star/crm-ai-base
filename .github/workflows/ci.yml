@@ -549,6 +549,13 @@ jobs:
           AUTHORITY_POSTGRES_TEST: "1"
           AUTHORITY_TEST_DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_authority_test?schema=public
 
+      - name: Validate durable manual text delivery with simulated transport
+        run: |
+          echo 'CREATE DATABASE qevora_manual_text_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_manual_text_test?schema=public
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-text-intent-client.test.ts src/lib/manual-text-delivery-postgres.integration.ts
+
       - name: Create dedicated disposable shadow template
         run: echo 'CREATE DATABASE qevora_shadow_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
 
