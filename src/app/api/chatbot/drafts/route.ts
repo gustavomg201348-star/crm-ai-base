@@ -2,7 +2,9 @@ import { NextResponse, type NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSessionOrUnauthorized, requireCompanyAdmin } from "@/lib/permissions";
 import { createEditorHistory, emptyEditorDocument } from "@/lib/chatbot-visual-editor";
-import { draftRecord, hydrateDraft, maxDraftBytes, serializeDraft } from "@/lib/chatbot-visual-draft";
+import { draftRecord, hydrateDraft, serializeDraft } from "@/lib/chatbot-visual-draft";
+
+import { maxDraftRequestBytes } from "@/lib/chatbot-visual-draft-limits";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,7 +32,7 @@ async function bodyOf(request: NextRequest) {
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.length;
-      if (bytes > maxDraftBytes + 2048) {
+      if (bytes > maxDraftRequestBytes) {
         await reader.cancel();
         throw new Error("INVALID_DRAFT");
       }

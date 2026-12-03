@@ -1,8 +1,7 @@
 import type { ChatbotStep } from "./chatbot-definition";
 import type { EditorDocument, Point } from "./chatbot-visual-editor";
-
-export type DraftViewport = Point & { zoom: number };
-export const maxDraftBytes = 512 * 1024;
+import { draftDocumentBytes, draftLimits, draftParts, isDraftCaptureLimit } from "./chatbot-visual-draft-limits";
+import type { DraftViewport } from "./chatbot-visual-draft-viewport";
 
 type RecordValue = Record<string, unknown>;
 
@@ -13,7 +12,7 @@ export function draftRecord(value: unknown, keys: readonly string[]): RecordValu
   return value as RecordValue;
 }
 function boundedString(value: unknown, max: number): string {
-  if (typeof value !== "string" || Array.from(value).length > max) invalid();
+  if (typeof value !== "string" || value.length > max) invalid();
   return value;
 }
 function identifier(value: unknown, allowEmpty = false): string {
@@ -26,7 +25,7 @@ function list(value: unknown, max: number): unknown[] {
   return value;
 }
 function coordinate(value: unknown) {
-  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1_000_000) invalid();
+  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > draftLimits.coordinateMagnitude) invalid();
   return value;
 }
 function point(value: unknown): Point {
@@ -40,7 +39,7 @@ function viewportOf(value: unknown): DraftViewport | null {
   return { x: coordinate(view.x), y: coordinate(view.y), zoom: view.zoom };
 }
 
-function stepOf(value: unknown): ChatbotStep {
+export function validateDraftStep(value: unknown): ChatbotStep {
   const fields: Record<string, string[]> = {
     TEXT: ["text", "next"], INPUT: ["text", "next", "variable", "maxLength"],
     BUTTONS: ["text", "variable", "options"], LIST: ["text", "buttonText", "options"],
@@ -52,30 +51,30 @@ function stepOf(value: unknown): ChatbotStep {
   const id = identifier(step.id);
   switch (type) {
     case "TEXT":
-      return { id, type, text: boundedString(step.text, 1024), next: identifier(step.next, true) };
+      return { id, type, text: boundedString(step.text, draftLimits.message), next: identifier(step.next, true) };
     case "INPUT": {
       const length = step.maxLength;
-      if (typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > 2000) invalid();
-      return { id, type, text: boundedString(step.text, 1024), next: identifier(step.next, true),
-        variable: boundedString(step.variable, 64), maxLength: length };
+      if (!isDraftCaptureLimit(length)) invalid();
+      return { id, type, text: boundedString(step.text, draftLimits.message), next: identifier(step.next, true),
+        variable: boundedString(step.variable, draftLimits.variable), maxLength: length };
     }
     case "BUTTONS":
     case "LIST": {
-      const options = list(step.options, type === "BUTTONS" ? 3 : 10).map(value => {
+      const options = list(step.options, draftLimits.choices).map(value => {
         const option = draftRecord(value, type === "LIST" ? ["id", "title", "next", "description"] : ["id", "title", "next"]);
-        return { id: identifier(option.id), title: boundedString(option.title, type === "LIST" ? 24 : 20),
-          next: identifier(option.next, true), ...(option.description === undefined ? {} : { description: boundedString(option.description, 72) }) };
+        return { id: identifier(option.id), title: boundedString(option.title, draftLimits.optionTitle),
+          next: identifier(option.next, true), ...(option.description === undefined ? {} : { description: boundedString(option.description, draftLimits.optionDescription) }) };
       });
       if (new Set(options.map(option => option.id)).size !== options.length) invalid();
-      const text = boundedString(step.text, 1024);
-      return type === "LIST" ? { id, type, text, options, buttonText: boundedString(step.buttonText, 20) } :
-        { id, type, text, options, ...(step.variable === undefined ? {} : { variable: boundedString(step.variable, 64) }) };
+      const text = boundedString(step.text, draftLimits.message);
+      return type === "LIST" ? { id, type, text, options, buttonText: boundedString(step.buttonText, draftLimits.listButton) } :
+        { id, type, text, options, ...(step.variable === undefined ? {} : { variable: boundedString(step.variable, draftLimits.variable) }) };
     }
     case "CONDITION":
-      return { id, type, variable: boundedString(step.variable, 64), otherwise: identifier(step.otherwise, true),
-        branches: list(step.branches, 10).map(value => {
+      return { id, type, variable: boundedString(step.variable, draftLimits.variable), otherwise: identifier(step.otherwise, true),
+        branches: list(step.branches, draftLimits.choices).map(value => {
           const branch = draftRecord(value, ["equals", "next"]);
-          return { equals: boundedString(branch.equals, 200), next: identifier(branch.next, true) };
+          return { equals: boundedString(branch.equals, draftLimits.conditionValue), next: identifier(branch.next, true) };
         }) };
     case "HANDOFF":
       if (step.queue !== "DEFAULT") invalid();
@@ -90,9 +89,9 @@ function stepOf(value: unknown): ChatbotStep {
 export function serializeDraft(document: unknown, viewport: unknown) {
   const raw = draftRecord(document, ["entryId", "triggerPosition", "blocks"]);
   const entryId = raw.entryId === null ? null : identifier(raw.entryId);
-  const blocks = list(raw.blocks, 100).map(value => {
+  const blocks = list(raw.blocks, draftLimits.blocks).map(value => {
     const block = draftRecord(value, ["step", "position"]);
-    return { step: stepOf(block.step), position: point(block.position) };
+    return { step: validateDraftStep(block.step), position: point(block.position) };
   });
   const ids = new Set(blocks.map(({ step }) => step.id));
   if (ids.size !== blocks.length || (entryId && !ids.has(entryId))) invalid();
@@ -101,12 +100,9 @@ export function serializeDraft(document: unknown, viewport: unknown) {
       "branches" in step ? [...step.branches.map(branch => branch.next), step.otherwise] : [];
     if (destinations.some(target => target && !ids.has(target))) invalid();
   }
-  const content = JSON.stringify({ entryId, steps: blocks.map(block => block.step) });
-  const layout = JSON.stringify({
-    triggerPosition: point(raw.triggerPosition), positions: blocks.map(block => block.position), viewport: viewportOf(viewport)
-  });
-  if (new TextEncoder().encode(content + layout).byteLength > maxDraftBytes) invalid();
-  return { content, layout };
+  const parts = draftParts({ entryId, blocks, triggerPosition: point(raw.triggerPosition) });
+  if (draftDocumentBytes(parts) > draftLimits.bytes) invalid();
+  return { content: parts.content, layout: JSON.stringify({ ...parts.geometry, viewport: viewportOf(viewport) }) };
 }
 
 export function hydrateDraft(content: string, layout: string) {

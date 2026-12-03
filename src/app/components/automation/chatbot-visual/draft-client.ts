@@ -1,5 +1,5 @@
 import type { EditorDocument } from "@/lib/chatbot-visual-editor";
-import type { DraftViewport } from "@/lib/chatbot-visual-draft";
+import type { DraftViewport } from "@/lib/chatbot-visual-draft-viewport";
 
 export type DraftRow = { id: string; name: string; revision: number; archivedAt: string | null; createdAt: string; updatedAt: string };
 export type VisualDraft = DraftRow & { document: EditorDocument; viewport: DraftViewport | null };

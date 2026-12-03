@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { NextRequest } from "next/server";
-import { emptyEditorDocument } from "./chatbot-visual-editor";
+import { draftDocumentBytes, draftLimits, draftParts } from "./chatbot-visual-draft-limits";
+import { emptyEditorDocument, type EditorDocument } from "./chatbot-visual-editor";
 
 const url = new URL(process.env.DATABASE_URL ?? "");
 assert.equal(url.protocol, "postgresql:");
@@ -39,7 +40,31 @@ async function main() {
     }
     const empty = await api.POST(request("POST", admin, "", { name: "Vazio" }));
     assert.equal(empty.status, 201);
-    assert.deepEqual((await empty.json()).draft.document, emptyEditorDocument());
+    const emptyDraft = (await empty.json()).draft;
+    assert.deepEqual(emptyDraft.document, emptyEditorDocument());
+    const nearLimit = emptyEditorDocument();
+    for (let i = 0; i < draftLimits.blocks; i++) {
+      nearLimit.blocks.push({ step: { id: "text_" + i, type: "TEXT", text: "", next: "" }, position: { x: i, y: 0 } });
+    }
+    let remaining = draftLimits.bytes - draftDocumentBytes(draftParts(nearLimit));
+    for (const { step } of nearLimit.blocks) {
+      assert.equal(step.type, "TEXT");
+      const multibyte = Math.min(Math.floor(remaining / 3), draftLimits.message);
+      step.text = "€".repeat(multibyte);
+      remaining -= multibyte * 3;
+      if (remaining < 3) {
+        step.text += "x".repeat(remaining);
+        break;
+      }
+    }
+    assert.equal(draftDocumentBytes(draftParts(nearLimit)), draftLimits.bytes);
+    const nearLimitId = "?id=" + emptyDraft.id;
+    const nearLimitViewport = { x: 999999.25, y: -999999.75, zoom: 1.8 };
+    const nearLimitSave = { action: "save", revision: 0, name: "Vazio", document: nearLimit, viewport: nearLimitViewport };
+    assert.equal((await api.PATCH(request("PATCH", admin, nearLimitId, nearLimitSave))).status, 200);
+    const nearLimitReopened = (await (await api.GET(request("GET", admin, nearLimitId))).json()).draft;
+    assert.deepEqual(nearLimitReopened.document, nearLimit);
+    assert.deepEqual(nearLimitReopened.viewport, nearLimitViewport);
     const flow = await prisma.chatbotFlow.create({ data: { companyId: company.id, name: "Fixado" } });
     const version = await prisma.chatbotFlowVersion.create({ data: {
       companyId: company.id, flowId: flow.id, number: 1, status: "PUBLISHED", publishedAt: new Date(),
@@ -59,22 +84,30 @@ async function main() {
     assert.equal((await api.POST(request("POST", foreign, "", { name: "Cópia", sourceDraftId: draft.id }))).status, 404);
     assert.deepEqual((await (await api.GET(request("GET", foreign))).json()).drafts, []);
 
-    const document = { ...emptyEditorDocument(), blocks: [{ step: { id: "text", type: "TEXT", text: "", next: "" }, position: { x: 22, y: 66 } }] };
+    const document: EditorDocument = { ...emptyEditorDocument(), blocks: [{ step: { id: "text", type: "TEXT", text: "", next: "" }, position: { x: 22, y: 66 } }] };
     const viewport = { x: 10, y: 40, zoom: 0.8 };
     const payload = { action: "save", name: "Renomeado", revision: 0, document, viewport };
     assert.equal((await api.PATCH(request("PATCH", admin, id, { ...payload, companyId: other.id }))).status, 400);
-    const saves = await Promise.all([api.PATCH(request("PATCH", admin, id, payload)), api.PATCH(request("PATCH", secondAdmin, id, payload))]);
+    const concurrentViewport = { x: 45, y: 12, zoom: 0.5 };
+    const concurrent = { ...payload, viewport: concurrentViewport, document: { ...document, blocks: [
+      { step: { id: "end", type: "END" }, position: { x: 10, y: 20 } }
+    ] } };
+    const saves = await Promise.all([api.PATCH(request("PATCH", admin, id, payload)), api.PATCH(request("PATCH", secondAdmin, id, concurrent))]);
     assert.deepEqual(saves.map(response => response.status).sort(), [200, 409]);
     const reopened = (await (await api.GET(request("GET", admin, id))).json()).draft;
     assert.equal(reopened.name, "Renomeado");
-    assert.deepEqual(reopened.document, document);
-    assert.deepEqual(reopened.viewport, viewport);
+    const [winner, loser] = saves[0].status === 200 ? [payload, concurrent] : [concurrent, payload];
+    assert.deepEqual(reopened.document, winner.document);
+    assert.deepEqual(reopened.viewport, winner.viewport);
+    assert.notDeepEqual(reopened.document, loser.document);
+    assert.notDeepEqual(reopened.viewport, loser.viewport);
+    assert.equal((await api.PATCH(request("PATCH", admin, id, loser))).status, 409);
     assert.equal(reopened.revision, 1);
 
     const duplicate = (await (await api.POST(request("POST", admin, "", { sourceDraftId: draft.id, name: "Duplicado" }))).json()).draft;
     assert.notEqual(duplicate.id, draft.id);
-    assert.deepEqual(duplicate.document, document);
-    assert.deepEqual(duplicate.viewport, viewport);
+    assert.deepEqual(duplicate.document, winner.document);
+    assert.deepEqual(duplicate.viewport, winner.viewport);
     assert.equal((await (await api.GET(request("GET", admin, "?q=Renomeado"))).json()).drafts.length, 1);
 
     assert.equal((await api.PATCH(request("PATCH", admin, id, { revision: 1, action: "archive" }))).status, 200);

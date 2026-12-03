@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesState, useReactFlow, type Connection } from "@xyflow/react";
+import { Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useNodesState, useReactFlow, type Connection } from "@xyflow/react";
 import { BookOpen, CheckCircle2, Eye, FilePlus2, Focus, GitBranch, Info, LockKeyhole, Maximize2, Minimize2, Minus, Pencil, Plus, Redo2, RotateCcw, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createEditorHistory, editorDocumentToGraph, editorIsDirty, reduceEditor, validateEditorDocument, type EditorCommand, type EditorHistory } from "@/lib/chatbot-visual-editor";
+import { draftLimits } from "@/lib/chatbot-visual-draft-limits";
+import { draftViewportIsDirty, draftViewportState, reduceDraftViewport, type DraftViewport } from "@/lib/chatbot-visual-draft-viewport";
 import type { ChatbotStep } from "@/lib/chatbot-definition";
 import { VISUAL_TRIGGER_ID } from "@/lib/chatbot-visual-graph";
 import type { FlowEdge, FlowNode } from "@/lib/chatbot-visual-types";
@@ -44,7 +46,11 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
   const [saveError, setSaveError] = useState("");
   const [conflict, setConflict] = useState(false);
   const mutationLock = useRef(false);
-  const dirty = editorIsDirty(history) || name !== savedName;
+  const [viewport, dispatchViewport] = useReducer(reduceDraftViewport, draft?.viewport ?? null, draftViewportState);
+  const isDraft = Boolean(draft);
+  const viewportReady = !isDraft || viewport !== null;
+  const documentDirty = useMemo(() => editorIsDirty(history), [history]);
+  const dirty = documentDirty || name !== savedName || draftViewportIsDirty(viewport);
   const document = draft || editing ? history.present : history.original;
   const validation = useMemo(() => validateEditorDocument(document), [document]);
   const graph = useMemo(() => editorDocumentToGraph(document, editing, editing ? validation.issues : []), [document, editing, validation.issues]);
@@ -56,7 +62,9 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
   const [mobilePanel, setMobilePanel] = useState<"library" | "inspector" | null>(null);
   const dialog = useRef<HTMLDivElement>(null), canvas = useRef<HTMLDivElement>(null), close = useRef<HTMLButtonElement>(null);
   const layoutFrame = useRef<number | undefined>(undefined);
-  const { fitView, zoomIn, zoomOut, screenToFlowPosition, getViewport } = useReactFlow<FlowNode, FlowEdge>();
+  const { fitView, zoomIn, zoomOut, screenToFlowPosition, getViewport, setViewport } = useReactFlow<FlowNode, FlowEdge>();
+  const nodesInitialized = useNodesInitialized();
+  const trackViewport = useCallback((current: DraftViewport) => dispatchViewport({ kind: "move", viewport: current }), []);
   const center = useCallback(() => { void fitView({ padding: 0.16, maxZoom: 1, duration: 200 }); }, [fitView]);
   const afterCanvasLayout = useCallback((action: () => void) => {
     if (layoutFrame.current !== undefined) cancelAnimationFrame(layoutFrame.current);
@@ -80,22 +88,34 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   useEffect(() => {
-    if (!canvas.current || draft?.viewport) return;
+    if (!canvas.current || isDraft) return;
     const observer = new ResizeObserver(() => afterCanvasLayout(center)); observer.observe(canvas.current);
     return () => observer.disconnect();
-  }, [center, afterCanvasLayout, draft?.viewport]);
+  }, [center, afterCanvasLayout, isDraft]);
+  useEffect(() => {
+    if (!isDraft || viewportReady || !nodesInitialized) return;
+    let active = true;
+    const finish = () => {
+      if (active) dispatchViewport({ kind: "initialize", viewport: getViewport() });
+    };
+    // Fit only once for a draft without saved geometry. Its initial fit is the clean baseline.
+    void fitView({ padding: 0.16, maxZoom: 1 }).then(finish, finish);
+    return () => { active = false; };
+  }, [isDraft, viewportReady, nodesInitialized, fitView, getViewport]);
 
   async function saveDraft() {
-    if (!draft || mutationLock.current || conflict) return;
+    if (!draft || !viewportReady || mutationLock.current || conflict) return;
     if (!name.trim()) { setSaveError("Informe o nome do rascunho."); return; }
     mutationLock.current = true;
     setSaving(true);
     setSaveError("");
     try {
       const snapshot = history.present;
+      const viewportSnapshot = getViewport();
       const response = await draftRequest<{ revision: number }>(new URLSearchParams({ id: draft.id }),
-        draftMutation("PATCH", { action: "save", revision, name, document: snapshot, viewport: getViewport() }));
+        draftMutation("PATCH", { action: "save", revision, name, document: snapshot, viewport: viewportSnapshot }));
       dispatch({ kind: "saved", document: snapshot });
+      dispatchViewport({ kind: "save", viewport: viewportSnapshot });
       setSavedName(name.trim());
       setName(current => current === name ? name.trim() : current);
       setSaved(true);
@@ -127,23 +147,36 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
     if (focus && id) afterCanvasLayout(() => { void fitView({ nodes: [{ id }], padding: 0.4, maxZoom: 0.9, duration: 200 }); });
   }
   function discard(action: "close" | "empty" | "restore") {
-    if (saving) return;
+    if (mutationLock.current) return;
     if (dirty && !window.confirm(action === "close" ? "Descartar as alterações locais e fechar?" : "Descartar a cópia local atual? Esta alteração pode ser desfeita enquanto o editor estiver aberto.")) return;
     if (action === "close") onClose();
-    else { if (action === "restore") setName(savedName); dispatch({ kind: action }); select(action === "restore" ? history.original.entryId ?? undefined : undefined); afterCanvasLayout(center); }
+    else {
+      if (action === "restore") setName(savedName);
+      dispatch({ kind: action });
+      select(action === "restore" ? history.original.entryId ?? undefined : undefined);
+      if (action === "restore" && viewport) void setViewport(viewport.baseline);
+      else afterCanvasLayout(center);
+    }
   }
   function add(type: ChatbotStep["type"]) {
     const bounds = canvas.current?.getBoundingClientRect();
     const command: EditorCommand = { kind: "add", type, position: bounds ? screenToFlowPosition({ x: bounds.left + bounds.width / 2 - 120, y: bounds.top + bounds.height / 2 - 80 }) : undefined };
-    if (history.present.blocks.length >= 100) return;
-    const next = reduceEditor(history, command);
-    dispatch(command); select(next.present.blocks[next.present.blocks.length - 1].step.id, true);
+    if (history.present.blocks.length >= draftLimits.blocks) return;
+    addBlock(command);
   }
   function duplicate() {
-    if (!selectedId || history.present.blocks.length >= 100) return;
+    if (!selectedId || history.present.blocks.length >= draftLimits.blocks) return;
     const command: EditorCommand = { kind: "duplicate", id: selectedId };
-    const next = reduceEditor(history, command);
-    dispatch(command); select(next.present.blocks[next.present.blocks.length - 1].step.id, true);
+    addBlock(command);
+  }
+  function addBlock(command: EditorCommand) {
+    dispatch(command);
+    try {
+      const next = reduceEditor(history, command);
+      select(next.present.blocks[next.present.blocks.length - 1].step.id, true);
+    } catch {
+      // The reducer reports the editing limit without modifying the document.
+    }
   }
   function removeSelection() {
     if (!editing) return;
@@ -201,16 +234,16 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
         <input maxLength={120} value={name} onChange={event => setName(event.target.value)}
           className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-1 text-sm" />
       </label>
-      <button type="button" onClick={() => void saveDraft()} disabled={saving || conflict}
+      <button type="button" onClick={() => void saveDraft()} disabled={!viewportReady || saving || conflict}
         className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving ? "Salvando…" : "Salvar rascunho"}</button>
       {conflict && <button type="button" disabled={saving} onClick={() => void reloadDraft()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Carregar revisão atual</button>}
     </div>}
     {saveError && <p className="q-editor-error" role="alert">{conflict ? "Conflito de revisão. A cópia local foi preservada. " : ""}{saveError}</p>}
     {error && <p className="q-editor-error" role="alert">{error}</p>}
-    <div className={`q-editor-workspace ${editing ? "is-editing" : "is-viewing"}${mobilePanel ? ` panel-${mobilePanel}` : ""}`}>
+    <div inert={!viewportReady} className={`q-editor-workspace ${editing ? "is-editing" : "is-viewing"}${mobilePanel ? ` panel-${mobilePanel}` : ""}`}>
       {editing && <aside className="q-editor-library" aria-label="Biblioteca de blocos"><h3>Blocos</h3><div className="q-editor-library-items">{(Object.keys(stepPresentation) as ChatbotStep["type"][]).map(type => {
         const { icon: Icon, title, color } = stepPresentation[type];
-        return <button type="button" key={type} disabled={document.blocks.length >= 100} aria-label={`Adicionar ${title}`} onClick={() => add(type)}><span style={{ color }}><Icon size={17} /></span><span>{title}</span><Plus size={13} /></button>;
+        return <button type="button" key={type} disabled={document.blocks.length >= draftLimits.blocks} aria-label={`Adicionar ${title}`} onClick={() => add(type)}><span style={{ color }}><Icon size={17} /></span><span>{title}</span><Plus size={13} /></button>;
       })}</div><div className="q-editor-validation"><h3>Pendências <span>{issueCount}</span></h3>
         {issueCount ? <ul>{validation.issues.map((issue, index) => <li key={`${issue.blockId}:${issue.code}:${index}`}><button type="button" disabled={!issue.blockId} onClick={() => select(issue.blockId, true)}>{issue.blockId && <code>{issue.blockId}</code>}<span>{issue.message}</span></button></li>)}</ul> : <p><CheckCircle2 size={15} />Contrato válido</p>}
       </div></aside>}
@@ -219,7 +252,7 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
           changes.getByType("remove").forEach(change => changes.remove(change));
           onNodesChange(changes);
         }}
-          nodesConnectable={editing} edgesReconnectable={editing} elevateEdgesOnSelect={false} deleteKeyCode={null} minZoom={0.1} maxZoom={1.8} defaultViewport={draft?.viewport ?? undefined} fitView={!draft?.viewport} fitViewOptions={{ padding: 0.16, maxZoom: 1 }}
+          nodesConnectable={editing} edgesReconnectable={editing} elevateEdgesOnSelect={false} deleteKeyCode={null} minZoom={0.1} maxZoom={1.8} defaultViewport={draft?.viewport ?? undefined} fitView={!isDraft} onViewportChange={isDraft ? trackViewport : undefined} fitViewOptions={{ padding: 0.16, maxZoom: 1 }}
           onNodeClick={(_event, node) => select(node.id)} onEdgeClick={(_event, edge) => { selectedRef.current = undefined; setSelectedId(undefined); setSelectedEdgeId(edge.id); setMobilePanel("inspector"); }}
           onPaneClick={() => { select(); setSelectedEdgeId(undefined); }}
           onSelectionChange={({ nodes: selection, edges: selectedEdges }) => {
@@ -255,6 +288,6 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
           <p className="q-flow-runtime-note">{triggerLabel}</p></aside>}
       </div>
     </div>
-    <footer className="q-flow-footer"><span>{document.blocks.length}/100 blocos · {graph.edges.length - (document.entryId ? 1 : 0)} conexões</span><span><LockKeyhole size={11} /> Sem publicação ou ativação</span></footer>
+    <footer className="q-flow-footer"><span>{document.blocks.length}/{draftLimits.blocks} blocos · {graph.edges.length - (document.entryId ? 1 : 0)} conexões</span><span><LockKeyhole size={11} /> Sem publicação ou ativação</span></footer>
   </div></div>;
 }
