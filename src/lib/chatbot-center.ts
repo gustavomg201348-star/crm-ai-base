@@ -10,7 +10,7 @@ export async function readChatbotCenter(db: PrismaClient, companyId: string) {
       where: { companyId }, orderBy: [{ name: "asc" }, { id: "asc" }],
       select: {
         id: true, name: true, isActive: true,
-        publishedVersion: { select: { number: true, definition: true } }
+        publishedVersion: { select: { id: true, number: true, definition: true } }
       }
     }),
     db.cltChatbotCampaignBinding.findMany({
@@ -40,6 +40,7 @@ export async function readChatbotCenter(db: PrismaClient, companyId: string) {
     flows: flows.map(({ publishedVersion, ...flow }) => ({
       ...flow,
       version: publishedVersion?.number ?? null,
+      versionId: publishedVersion?.id ?? null,
       definition: readDefinition(publishedVersion?.definition)
     })),
     campaigns,
