@@ -7,7 +7,7 @@ import { createOutboundOperationService } from "./outbound-operation.service";
 import { createMetaReplyCorrelation } from "./meta-reply-correlation.service";
 import { readStoredCltCampaignTrigger } from "./chatbot-clt-campaign-binding-storage";
 import { planChatbotExecution, type EnginePlan, type EngineState, type EngineVersion } from "./chatbot-execution-engine";
-import { projectChatbotMetaReply } from "./chatbot-meta-reply-projection";
+import { projectCltMetaReply } from "./chatbot-clt-reply-adapter";
 import { ChatbotError } from "./chatbot-definition";
 import { canonicalChatbotValue } from "./chatbot-canonical";
 import { buildChatbotMetaButtonPayload } from "./chatbot-meta-interactive-payload";
@@ -192,7 +192,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
           await done("STALE_OR_UNDELIVERED_PROMPT"); return false;
         }
         try {
-          plan = projectChatbotMetaReply({ state, version, delivery: { scope: engineScope,
+          plan = projectCltMetaReply({ state, version, delivery: { scope: engineScope,
             promptId: state.expectedPrompt.id, providerMessageId: prompt.providerMessageId },
             snapshot: inbound.message.metaReplySnapshot, body: inbound.message.body, messageType: inbound.message.type, allowUnquotedText: true });
         } catch (error) {

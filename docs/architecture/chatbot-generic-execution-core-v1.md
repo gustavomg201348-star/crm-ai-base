@@ -1,0 +1,13 @@
+# Núcleo de execução genérico do chatbot · Etapa 06B
+
+Base autorizada: `185b6c10a817f60533a8c43d540440a2f5cb7058`, merge do PR #271. O job PostgreSQL do CI pós-merge #47219896898 passou na única reexecução autorizada. O SQLSTATE 55P03 foi intermitente nessa execução. A causa raiz segue desconhecida.
+
+O planner semântico continua decidindo transições, validação de respostas, condições, variáveis e resultados. A projeção Meta valida o conteúdo original, escopo, tipo de interação e correlação. No genérico, LIST usa o ID técnico e não captura variável. Texto livre sem citação exige evidência explícita de entrega do prompt INPUT, vinculada ao escopo e anterior ou simultânea à mensagem. O adaptador CLT preserva a política de correlação e normaliza o texto somente depois da verificação de integridade. A decisão canônica que protege a definição fixa CLT permanece no runtime existente.
+
+A entrada do núcleo exige estado inicial ou estado previamente confirmado e uma versão publicada imutável com fingerprint correspondente. O contrato serve para simulação e testes isolados. Ele não credencia a origem de uma versão armazenada e não concede autorização comercial. A revisão, os fingerprints, os prompts e as chaves de comandos do planner preservam o formato legado.
+
+Cada turno contém uma sequência com identidade própria. Sua ordem começa em zero, cada comando aponta para a chave do predecessor e o último fica marcado como obrigatório para a barreira. Somente o próximo comando pode registrar um novo resultado. Repetição de um resultado idêntico é idempotente. Comandos fora de ordem ou resultados contraditórios são rejeitados. A projeção de progresso distingue prefixo parcial, falha e incerteza. FAILED e UNKNOWN bloqueiam a sequência e preservam o prefixo comprovado. UNKNOWN não oferece próximo comando nem converte um resultado incerto em SENT.
+
+O estado semântico só fica disponível para a próxima etapa quando todos os comandos necessários têm recibo SENT. HANDOFF entrega uma intenção de transferência para a fila humana. END entrega uma intenção de liberar a autoridade preservando o status da conversa. Um resultado repetido não propõe nova finalização. O núcleo não realiza nenhuma dessas transições.
+
+A Etapa 06C depende de gravação transacional com CAS, autoridade compartilhada, prova de versão e sessão persistidas, correlação durável de entrega, adjudicação explícita de UNKNOWN e aplicação idempotente da barreira. Há risco de duplicidade se um consumidor futuro emitir comandos sem um mecanismo durável de reserva e retomada. A prova de entrega injetada nesta etapa é apenas estrutural. O núcleo carece de consumidores automáticos, acesso ao banco e transporte.
