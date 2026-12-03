@@ -7,6 +7,7 @@ import {
 } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { canAccessConversation } from "@/lib/permissions";
+import { updateConversationStatus, ConversationStatusError } from "@/lib/conversation-status.service";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -77,19 +78,14 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
         }
       | null;
 
-    const conversation = await prisma.conversation.update({
-      where: { id: existing.id },
-      data: {
-        ...(body?.status ? { status: body.status } : {}),
-        ...(body?.summary !== undefined
-          ? { summary: body.summary?.trim() || null }
-          : {})
-      },
-      include: conversationInclude
-    });
+    const conversation = await updateConversationStatus({
+      db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite"
+    }, { companyId: session.companyId, conversationId: existing.id, actorUserId: session.id,
+      status: body?.status, summary: body?.summary });
 
     return NextResponse.json({ conversation: mapConversation(conversation) });
-  } catch {
+  } catch (error) {
+    if (error instanceof ConversationStatusError) return NextResponse.json({ error: error.message }, { status: error.status });
     return NextResponse.json(
       { error: "Nao foi possivel atualizar conversa." },
       { status: 500 }

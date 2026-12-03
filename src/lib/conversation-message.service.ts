@@ -149,13 +149,13 @@ export async function saveOutboundMessage({
 
     const sentAt = new Date();
 
+    await tx.conversation.updateMany({ where: { id: conversationId, status: "PENDING" }, data: { status: "OPEN" } });
     return tx.conversation.update({
       where: { id: conversationId },
       data: {
         ...(assignAgent && userId && !conversation.agentId
           ? { agent: { connect: { id: userId } } }
           : {}),
-        status: conversation.status === "PENDING" ? "OPEN" : conversation.status,
         unreadCount: 0,
         lastReadAt: sentAt,
         lastMessageAt: sentAt,

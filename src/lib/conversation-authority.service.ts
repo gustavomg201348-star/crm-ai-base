@@ -51,7 +51,7 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
           toState: row.state, fromGeneration: BigInt("0"), toGeneration: BigInt("0"), toOwnerUserId: ownerUserId } });
       };
     }
-  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot = false) {
+  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot = false, statusIntent = false) {
     input = { ...input };
     const cmd = command(input); requireGeneration(input.expectedGeneration); if (!admitChatbot) requireAuthorityState(input.state);
     const ownerUserId = input.ownerUserId ?? null;
@@ -65,6 +65,14 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
       const existing = await replay(tx, cmd, fingerprint); if (existing) return existing;
       requireAuthority(row.generation === input.expectedGeneration, "GENERATION_CONFLICT");
       const administrative = ["ADMIN", "SUPERVISOR"].includes(actor.role);
+      if (statusIntent) {
+        const conversation = await tx.conversation.findFirst({ where: { id: cmd.conversationId, channelId: cmd.channelId,
+          contact: { companyId: cmd.companyId } } });
+        requireAuthority(conversation && (administrative || !conversation.agentId || conversation.agentId === actor.id), "FORBIDDEN");
+        requireAuthority(input.state === "CLOSED" || row.state === "CLOSED" &&
+          (input.state === "HUMAN_QUEUE" && conversation.agentId === null ||
+            input.state === "HUMAN" && ownerUserId === conversation.agentId), "INVALID_TRANSITION");
+      }
       if (admitChatbot) {
         requireAuthority(administrative && row.state === "HUMAN_QUEUE" && row.ownerUserId === null &&
           await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
@@ -73,7 +81,7 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
       const releaseChatbot = row.state === "CHATBOT" && input.state === "HUMAN_QUEUE" &&
         await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
           runtimeActorId: actor.id }, select: { id: true } });
-      if (!administrative && !releaseChatbot) {
+      if (!administrative && !releaseChatbot && !statusIntent) {
         const conversation = await tx.conversation.findFirst({ where: { id: cmd.conversationId, contact: { companyId: cmd.companyId },
           OR: [{ agentId: null }, { agentId: actor.id }] } });
         requireAuthority(conversation && input.state === "HUMAN" && ownerUserId === actor.id &&
@@ -131,6 +139,8 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
       return database.db.conversationAuthority.findFirst({ where: scope });
     },
     transition: (input: Transition, humanIntentFingerprint?: string) => transition(input, humanIntentFingerprint),
+    // Internal, ACL-checked exception for resolving/reopening, never automation activation.
+    changeConversationStatus: (input: Transition) => transition(input, undefined, false, true),
     admitVerifiedChatbot(input: Command & { expectedGeneration: bigint }) {
       return transition({ ...input, state: "CHATBOT", ownerUserId: null }, undefined, true);
     },

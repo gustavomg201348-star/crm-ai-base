@@ -30,6 +30,9 @@ export function createOutboundOperationService(database: AuthorityDatabase) {
       channelRef: { companyId: authority.companyId, provider: "meta", type: "whatsapp", status: { in: ["ACTIVE", "CONNECTED"] } }
     }, include: { contact: true } });
     requireAuthority(conversation, "INVALID_CONVERSATION_SCOPE");
+    if (origin === "AI" || origin === "CHATBOT") {
+      requireAuthority(["OPEN", "PENDING", "BOT"].includes(conversation.status), "CONVERSATION_NOT_ACTIVE");
+    }
     requireAuthority(authority.state !== "CLOSED", "AUTHORITY_CLOSED");
     if (origin === "HUMAN") {
       requireReference(actorUserId);

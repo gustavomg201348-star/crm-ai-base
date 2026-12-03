@@ -265,12 +265,13 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
         await closeUnavailable(scope, content.sessionId);
         return;
       }
-      if (error instanceof AuthorityError && ["GENERATION_CONFLICT", "INVALID_OPERATION_STATE", "RESERVATION_CONFLICT", "AUTHORITY_DENIED"].includes(error.code)) return;
+      if (error instanceof AuthorityError && ["GENERATION_CONFLICT", "INVALID_OPERATION_STATE", "RESERVATION_CONFLICT", "AUTHORITY_DENIED", "AUTHORITY_CLOSED", "CONVERSATION_NOT_ACTIVE"].includes(error.code)) return;
       throw error;
     }
 
     const outcome = await transport({ phoneNumberId: channel.phoneNumberId, accessToken, payload });
     const finalMessage = content.handoff || outcome.status !== "SENT";
+    let released = false;
     const result = await outbound.finish({ ...input, ...outcome, token: token! }, async (tx, sent) => {
       if (sent.providerMessageId && content.step.type !== "LIST") {
         await tx.message.create({ data: { conversationId: scope.conversationId, direction: "outbound", senderType: "automation",
@@ -282,10 +283,10 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
       }
       if (finalMessage) {
         const session = await tx.chatbotSession.findFirst({ where: { id: content.sessionId, ...scope, ...runtimeSession } });
-        if (session) await release(tx, session, "CLT_HANDOFF");
+        if (session) released = await release(tx, session, "CLT_HANDOFF");
       }
     });
-    if (finalMessage && result.status !== "CANCELED") await notifyHandoff(scope);
+    if (released && result.status !== "CANCELED") await notifyHandoff(scope);
   }
 
   async function closeUnavailable(scope: AuthorityScope, sessionId: string) {

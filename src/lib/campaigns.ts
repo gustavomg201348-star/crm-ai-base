@@ -556,10 +556,10 @@ export async function processCampaign(campaignId: string) {
           data: { lastMessage: historyBody }
         });
 
+        await tx.conversation.updateMany({ where: { id: conversation.id, status: "PENDING" }, data: { status: "OPEN" } });
         await tx.conversation.update({
           where: { id: conversation.id },
           data: {
-            status: conversation.status === "PENDING" ? "OPEN" : conversation.status,
             unreadCount: 0,
             lastReadAt: sentAt,
             lastMessageAt: sentAt,
