@@ -40,6 +40,32 @@ restored before draft viewport tracking resumes. Restart uses the tested snapsho
 with a fresh synthetic run ID; returning to the editor discards the run. Closing
 the editor also discards simulation state. Nothing is stored in browser storage.
 
+### Viewport restoration lifecycle
+
+React Flow 13 queues fitView internally; canceling an outer animation frame does
+not cancel an already submitted fit. Restoring before this work completes can
+overwrite the restored transform and mark a clean draft dirty.
+
+`chatbot-simulation-viewport.ts` coordinates editor, simulation and restoring
+phases. Every editor-owned fit/zoom operation is tracked through its public
+Promise. A phase change invalidates queued application callbacks. Closing removes
+the simulator and reinstates the previous editor panes/selection while interaction
+and viewport tracking remain suspended. The coordinator drains submitted work,
+observes three matching layout frames, applies the exact pre-test viewport once,
+then checks layout stability and the actual transform before resuming tracking.
+Layout observation has a 60-frame safety bound; there is no retry of viewport
+writes. Failure keeps editing/saving locked and reports an error, not success.
+
+The draft viewport reducer, its saved baseline and editor history are never reset
+by simulation. Saved and unsaved pre-test geometry are both preserved. Real zoom
+changes after restoration still mark a draft dirty. React Flow's implicit fitView
+prop is replaced with tracked initial fitting so there is no unowned fit queue.
+Resize observers, animation frames and key listeners are cleaned up on unmount;
+effect replay in development Strict Mode does not dispose a live coordinator.
+Escape exits the simulator before closing the editor, including when focus was on
+a now-disabled Stop button. Selection notifications from drained simulation work
+cannot replace the editor's restored selection.
+
 BUTTONS and LIST pass the actual option ID from the immutable snapshot. INPUT
 and free-text invalid replies pass their exact local values to the planner.
 Every response carries the currently rendered logical prompt ID. An old/double
@@ -48,14 +74,15 @@ deliveries and context IDs are visibly synthetic, not fabricated Meta evidence.
 
 The panel projects returned commands as virtual messages. Variables, outcomes,
 visited steps and condition destinations come from planner output. It never
-performs a second condition evaluation or CLT-specific text normalization.
+uses presentation matching to select execution targets or normalize CLT text.
 Consequently a phrase only matches CONDITION according to the planner's exact
 contract, not according to additional commercial-runtime interpretation.
 
-Canvas edges are highlighted by the ordered source/target decisions; when
-multiple semantic exits share the same destination they share that highlight.
-The diagnostic records report destination and observed value, not an invented
-proof of which indistinguishable edge was traversed.
+Canvas edges follow the planner's ordered source/target decisions. Visual ports
+are matched to the accepted option identity or observed condition value, always
+against that already returned destination. This presentation metadata never
+changes a planner result. Multiple exits sharing a destination do not all become
+highlighted; an unprovable port is omitted rather than guessed.
 
 ## Browser-compatible fingerprints
 
@@ -70,6 +97,10 @@ surrogates and long inputs. Definition fingerprints, logical prompt identities,
 receipt fingerprints and command idempotency keys are compared to the original
 Node formula. Existing planner security/activation tests remain mandatory.
 The static import boundary also checks the portable hashing module's imports.
+Legacy-state regressions independently construct waiting states with Node's
+createHash and resume them in the current planner on Node and in a browser
+bundle without Node capabilities. They verify original receipts, definition/event
+fingerprints, prompt identities, command keys, Unicode and idempotent replays.
 
 ## Resource and privacy limits
 
@@ -92,6 +123,12 @@ seven types, CLT paths, otherwise, invalid/ambiguous/stale input, freeze/restart
 terminal states, independent scopes and resource limits. Browser checks use
 synthetic definitions/drafts and verify zero API requests, unchanged originals,
 restored draft viewport, current-block/path highlighting and responsive layout.
+Deterministic scheduler tests cover delayed native fits, cancellation, failed
+writes, mismatched transforms, unstable layout, disposal and repeated lifecycles
+without real sleeps. Browser regression includes saved `(120,80,0.6)`, changed
+content with undo/redo, unsaved viewport, repeated opening, restart, node lookup,
+resize, button/Escape exit and post-restoration dirty tracking on desktop/tablet/
+mobile. Browser tests remain synthetic and separate from database integrations.
 
 LIST and END are supported by the planner but retain runtime CLT warnings.
 Simulation success does not prove production transport, authority, durable

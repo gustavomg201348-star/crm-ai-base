@@ -7,10 +7,11 @@ export type SimulatedMessage = { id: string; direction: "bot"; command: Command 
 export type SimulationTrace = { revision: number; outcome: EnginePlan["outcome"]; stepId: string;
   decisions: EnginePlan["decisions"]; commands: Command[];
   conditions: Array<{ stepId: string; variable: string; value: string | null; target: string | null }> };
+type SimulatedLink = { source: string; target: string; kind: "next" | "option" | "branch" | "otherwise"; index: number };
 export type Simulation = {
   snapshot: { runId: string; definition: ChatbotDefinition };
   plan: EnginePlan; messages: SimulatedMessage[]; traces: SimulationTrace[];
-  visited: string[]; links: Array<{ source: string; target: string }>;
+  visited: string[]; links: SimulatedLink[];
   status: "RUNNING" | "COMPLETED" | "HANDOFF" | "STOPPED" | "BLOCKED";
   notice: string | null; commandCount: number;
 };
@@ -35,7 +36,25 @@ function versionFor(runId: string, definition: ChatbotDefinition): EngineVersion
 function eventBase(runId: string, revision: number) {
   return { id: `simulation-only:${runId}:event:${revision}`, occurredAt: new Date(revision).toISOString() };
 }
-function project(previous: Simulation | null, runId: string, definition: ChatbotDefinition, plan: EnginePlan, user?: string): Simulation {
+function projectedLink(definition: ChatbotDefinition, plan: EnginePlan, source: string, target: string, reply?: SimulationReply): SimulatedLink | null {
+  const step = definition.steps.find(step => step.id === source);
+  if (!step) return null;
+  // Match a visual port to an already returned path; this metadata never determines execution.
+  if ("next" in step && step.next === target) return { source, target, kind: "next", index: 0 };
+  if ((step.type === "BUTTONS" || step.type === "LIST") && reply?.kind === "OPTION" &&
+    plan.decisions.some(decision => decision.stepId === source && decision.code === "REPLY_ACCEPTED")) {
+    const index = step.options.findIndex(option => reply.optionId !== null ? option.id === reply.optionId : option.title === reply.title);
+    if (index >= 0 && step.options[index].next === target) return { source, target, kind: "option", index };
+  }
+  if (step.type === "CONDITION") {
+    const value = Object.hasOwn(plan.state.variables, step.variable) ? plan.state.variables[step.variable] : undefined;
+    const index = step.branches.findIndex(branch => branch.equals === value);
+    if (index >= 0 && step.branches[index].next === target) return { source, target, kind: "branch", index };
+    if (index < 0 && step.otherwise === target) return { source, target, kind: "otherwise", index: 0 };
+  }
+  return null;
+}
+function project(previous: Simulation | null, runId: string, definition: ChatbotDefinition, plan: EnginePlan, user?: string, reply?: SimulationReply): Simulation {
   const revision = plan.state.revision;
   const incoming: SimulatedMessage[] = user === undefined ? [] : [{ id: `user:${revision}`, direction: "user", text: user }];
   incoming.push(...plan.commands.map((command): SimulatedMessage => ({ id: command.idempotencyKey, direction: "bot", command })));
@@ -47,13 +66,16 @@ function project(previous: Simulation | null, runId: string, definition: Chatbot
   const path = plan.decisions.filter(item => definition.steps.some(step => step.id === item.stepId && step.type === item.code)).map(item => item.stepId);
   for (const id of path) {
     const source = visited[visited.length - 1];
-    if (source && source !== id && !links.some(link => link.source === source && link.target === id)) links.push({ source, target: id });
+    if (source && source !== id) {
+      const link = projectedLink(definition, plan, source, id, reply);
+      if (link && !links.some(item => item.source === source && item.kind === link.kind && item.index === link.index)) links.push(link);
+    }
     if (source !== id) visited.push(id);
   }
   const conditions = plan.decisions.flatMap((decision, index) => {
     const step = definition.steps.find(step => step.id === decision.stepId);
     return decision.code === "CONDITION" && step?.type === "CONDITION" ? [{ stepId: step.id, variable: step.variable,
-      value: plan.state.variables[step.variable] ?? null, target: plan.decisions[index + 1]?.stepId ?? null }] : [];
+      value: Object.hasOwn(plan.state.variables, step.variable) ? plan.state.variables[step.variable] : null, target: plan.decisions[index + 1]?.stepId ?? null }] : [];
   });
   const traces = [...(previous?.traces ?? []), { revision, outcome: plan.outcome, stepId: plan.state.stepId, decisions: plan.decisions, commands: plan.commands, conditions }];
   if (messages.length > SIMULATION_LIMITS.messages || commandCount > SIMULATION_LIMITS.commands || traces.length > SIMULATION_LIMITS.events ||
@@ -88,7 +110,7 @@ export function replyToSimulation(simulation: Simulation, reply: SimulationReply
     const plan = planChatbotExecution({ scope, version: versionFor(runId, definition), state: simulation.plan.state,
       expectedRevision: simulation.plan.state.revision, event, maxSteps: SIMULATION_LIMITS.steps,
       promptDelivery: { scope, promptId: prompt.id, providerMessageId: outboundId } });
-    return project(simulation, runId, definition, plan, reply.kind === "TEXT" ? reply.text : reply.title ?? reply.optionId ?? "Opção inválida");
+    return project(simulation, runId, definition, plan, reply.kind === "TEXT" ? reply.text : reply.title ?? reply.optionId ?? "Opção inválida", reply);
   } catch (error) {
     return freeze({ ...simulation, status: "BLOCKED", notice: error instanceof ChatbotError ? error.code : "SIMULATION_FAILED" });
   }
