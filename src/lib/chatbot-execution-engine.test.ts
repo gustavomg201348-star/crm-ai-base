@@ -399,10 +399,14 @@ test("planner has no runtime database, transport, foundation-service or processo
   const source = readFileSync("src/lib/chatbot-execution-engine.ts", "utf8");
   const imports = source.split("\n").filter(line => line.startsWith("import "));
   assert.equal(imports.length, 3);
-  assert(imports[0].includes("node:crypto"));
+  assert(imports[0].includes('"./chatbot-sha256"'));
   assert(imports[1].includes('"./chatbot-definition"'));
   assert(imports[2].includes('"./chatbot-canonical"'));
   assert(!source.includes("fetch("));
+  const hashing = readFileSync("src/lib/chatbot-sha256.ts", "utf8");
+  assert.deepEqual(hashing.split("\n").filter(line => line.startsWith("import ")).map(line => line.match(/from "([^"]+)"/)![1]),
+    ["@noble/hashes/sha2.js", "@noble/hashes/utils.js"]);
+  assert(!/fetch\(|node:|process\.|prisma|transport|authority/i.test(hashing));
 });
 
 test("consecutive BUTTONS with yes reject two distinct replies to the first prompt at equal timestamps", () => {

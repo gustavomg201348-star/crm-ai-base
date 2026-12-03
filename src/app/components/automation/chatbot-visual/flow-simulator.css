@@ -1,0 +1,62 @@
+.q-editor-workspace.is-simulating { grid-template-columns: minmax(0, 1fr) 380px; }
+.q-editor-dialog .q-sim-launch { width: auto; padding: 0 10px; gap: 6px; color: #0369a1; font-size: 12px; font-weight: 600; }
+.q-simulator { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #fff; }
+.q-sim-header { display: flex; flex-shrink: 0; align-items: center; gap: 10px; padding: 14px; border-bottom: 1px solid #e2e8f0; }
+.q-sim-header > div { min-width: 0; flex: 1; }
+.q-sim-header h3 { margin: 0 0 4px; font-size: 15px; font-weight: 700; }
+.q-sim-header > div > span { display: flex; align-items: center; gap: 4px; font-size: 10px; color: #0e7490; }
+.q-sim-avatar { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 6px; background: #ecfdf5; color: #047857; }
+.q-sim-state { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; padding: 4px 12px; border-bottom: 1px solid #f1f5f9; font-size: 11px; color: #0369a1; }
+.q-sim-state > span { display: flex; align-items: center; gap: 5px; }
+.q-sim-state > div { display: flex; }
+.q-sim-state[data-state="HANDOFF"] { color: #9d174d; }
+.q-sim-state[data-state="COMPLETED"] { color: #047857; }
+.q-sim-state[data-state="BLOCKED"] { color: #be123c; }
+.q-editor-dialog .q-sim-current { flex-shrink: 0; width: 100%; height: auto; padding: 8px 14px; justify-content: space-between; gap: 8px; border-radius: 0; font-size: 10px; border-bottom: 1px solid #e2e8f0; }
+.q-sim-current code { overflow-wrap: anywhere; color: #2563eb; }
+.q-sim-transcript { flex: 1; min-height: 120px; overflow-y: auto; padding: 16px 12px; background: #f0f7f4; }
+.q-sim-message { width: fit-content; max-width: 92%; margin-bottom: 12px; padding: 10px 12px; border-radius: 6px; border: 1px solid #dce9e3; background: #fff; }
+.q-sim-message.is-user { margin-left: auto; border-color: #bbdfca; background: #dcfce7; }
+.q-sim-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.65; }
+.q-sim-message ul { padding: 0; margin: 10px 0 0; list-style: none; }
+.q-sim-message li { padding: 7px 0; border-top: 1px solid #e2e8f0; color: #0369a1; font-size: 11px; overflow-wrap: anywhere; }
+.q-sim-message small { display: block; margin-top: 2px; color: #64748b; }
+.q-sim-message-step { display: block; margin-top: 6px; font-size: 9px; color: #64748b; overflow-wrap: anywhere; }
+.q-sim-terminal { margin: 14px 0; text-align: center; font-size: 11px; color: #475569; line-height: 1.7; }
+.q-sim-notice { margin: 8px 0; padding: 10px; font-size: 11px; color: #9f1239; background: #fff1f2; border-left: 2px solid #e11d48; overflow-wrap: anywhere; }
+.q-sim-responses { flex-shrink: 0; padding: 10px 12px; border-top: 1px solid #dce9e3; }
+.q-sim-choices { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.q-editor-dialog .q-sim-choices button { width: 100%; height: auto; min-height: 32px; border: 1px solid #bae6fd; color: #0369a1; font-size: 12px; padding: 6px 8px; overflow-wrap: anywhere; }
+.q-sim-compose, .q-sim-list { display: flex; align-items: flex-end; gap: 6px; }
+.q-sim-compose input, .q-sim-list select { width: 100%; min-width: 0; border: 1px solid #cbd5e1; border-radius: 4px; padding: 9px; font-size: 12px; background: white; color: #334155; }
+.q-sim-compose input:focus, .q-sim-list select:focus { outline: 2px solid #bae6fd; border-color: #0284c7; }
+.q-sim-list { margin-bottom: 8px; }
+.q-sim-list label { min-width: 0; flex: 1; font-size: 11px; }
+.q-sim-list label > span { display: block; margin-bottom: 4px; }
+.q-sim-diagnostics { flex-shrink: 0; max-height: 28%; overflow-y: auto; border-top: 1px solid #e2e8f0; padding: 0 12px 8px; }
+.q-sim-diagnostics details { border-bottom: 1px solid #e2e8f0; }
+.q-sim-diagnostics summary { padding: 10px 0; font-size: 11px; font-weight: 600; cursor: pointer; }
+.q-sim-diagnostics summary > span { float: right; font-size: 10px; color: #64748b; font-weight: 400; }
+.q-sim-diagnostics dl { margin: 0 0 10px; }
+.q-sim-diagnostics dl > div { padding: 6px 0; }
+.q-sim-diagnostics dt { font-size: 10px; color: #64748b; overflow-wrap: anywhere; }
+.q-sim-diagnostics dd { margin: 3px 0 0; font-size: 11px; color: #334155; white-space: pre-wrap; overflow-wrap: anywhere; }
+.q-sim-diagnostics p { font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.q-sim-visited { display: flex; flex-wrap: wrap; gap: 4px; }
+.q-editor-dialog .q-sim-visited button { height: auto; width: auto; padding: 4px; font-size: 10px; color: #2563eb; }
+.q-sim-trace { margin-top: 10px; font-size: 10px; }
+.q-sim-trace pre { max-height: 180px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 9px; line-height: 1.6; }
+.q-sim-warning { color: #92400e; }
+.q-sim-boundary { color: #64748b; }
+.q-editor-dialog .q-flow-node.is-sim-visited { border-color: #059669; }
+.q-editor-dialog .q-flow-node.is-sim-current { border-color: #0284c7; box-shadow: 0 0 0 3px #0284c733; }
+@media (max-width: 900px) {
+  .q-editor-dialog.is-simulation-active .q-editor-modes, .q-editor-dialog.is-simulation-active .q-editor-tool-group, .q-editor-dialog.is-simulation-active .q-editor-mobile-tools { display: none; }
+  .q-editor-dialog.is-simulation-active .q-editor-toolbar { min-height: 32px; }
+  .q-editor-dialog.is-simulation-active .react-flow__minimap { width: 90px; height: 60px; }
+  .q-editor-workspace.is-simulating { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 1fr) minmax(0, 58dvh); }
+  .q-editor-workspace.is-simulating .q-editor-inspector-slot { display: block; grid-row: 2; border: 0; border-top: 1px solid #cbd5e1; }
+  .q-sim-header { padding: 8px 12px; }
+  .q-sim-transcript { min-height: 60px; padding: 10px; }
+  .q-sim-diagnostics { max-height: 22%; }
+}

@@ -35,7 +35,7 @@ export const StepNode = memo(function StepNode({ id, data, selected }: NodeProps
   const partial = step.type === "LIST" || step.type === "END";
   const paths = stepConnections(step);
   return (
-    <div className={`q-flow-node${selected ? " is-selected" : ""}${data.issues?.length ? " has-issues" : ""}`} style={{ "--block-color": color } as CSSProperties}>
+    <div className={`q-flow-node${selected ? " is-selected" : ""}${data.issues?.length ? " has-issues" : ""}${data.simulationState ? ` is-sim-${data.simulationState}` : ""}`} style={{ "--block-color": color } as CSSProperties}>
       <Handle type="target" position={Position.Left} id="in" isConnectable={data.editable ?? false} />
       <div className="q-flow-node-heading"><span className="q-flow-icon"><Icon size={16} /></span><strong>{title}</strong>
         {data.entry && <span className="q-editor-entry">Início</span>}
