@@ -246,6 +246,22 @@ model ChatbotReplyCorrelation {
   @@index([companyId, campaignId])
 }
 
+model ChatbotVisualDraft {
+  id         String   @id @default(cuid())
+  companyId  String
+  name       String
+  content    String
+  layout     String
+  revision   Int      @default(0)
+  archivedAt DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, archivedAt, id])
+}
+
+
 model ChatbotFlow {
   id                 String @id @default(cuid())
   companyId          String
@@ -423,6 +439,7 @@ model Company {
   openCreditCommercialOperations OpenCreditCommercialOperation[]
   openCreditRemoteIdentities OpenCreditRemoteIdentity[]
   chatbotFlows ChatbotFlow[]
+  chatbotVisualDrafts ChatbotVisualDraft[]
   inboundEvents ConversationInboundEvent[]
   contactImportBatches ContactImportBatch[]
   quickReplies QuickReply[]

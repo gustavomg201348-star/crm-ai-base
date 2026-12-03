@@ -2,6 +2,8 @@ import { validateChatbotDefinition, type ChatbotDefinition, type ChatbotStep } f
 import { canonicalChatbotValue } from "./chatbot-canonical";
 import { connectionHandle, createVisualEdge, definitionToVisualGraph, stepConnections, VISUAL_TRIGGER_ID } from "./chatbot-visual-graph";
 import { flowNodeHeight, FLOW_NODE_WIDTH, layoutVisualGraph } from "./chatbot-visual-layout";
+import { validateDraftStep } from "./chatbot-visual-draft";
+import { draftDocumentBytes, draftLimits, draftParts } from "./chatbot-visual-draft-limits";
 import type { FlowNode, VisualGraph } from "./chatbot-visual-types";
 
 export type Point = { x: number; y: number };
@@ -22,13 +24,12 @@ export type EditorCommand =
   | { kind: "undo" | "redo" | "restore" | "empty" | "arrange" | "endGroup" };
 
 const HISTORY_LIMIT = 60;
-const MAX_LOCAL_DOCUMENT_BYTES = 512 * 1024;
 const clone = <T,>(value: T): T => structuredClone(value);
 const documentKey = (value: unknown) => canonicalChatbotValue(JSON.parse(JSON.stringify(value)));
 const equal = (a: unknown, b: unknown) => documentKey(a) === documentKey(b);
 function requireEditor(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 function checkedPosition(position: Point) {
-  requireEditor(Number.isFinite(position.x) && Number.isFinite(position.y) && Math.abs(position.x) <= 1_000_000 && Math.abs(position.y) <= 1_000_000, "Posição inválida.");
+  requireEditor(Number.isFinite(position.x) && Number.isFinite(position.y) && Math.abs(position.x) <= draftLimits.coordinateMagnitude && Math.abs(position.y) <= draftLimits.coordinateMagnitude, "Posição inválida.");
   return { ...position };
 }
 
@@ -116,7 +117,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
     next.triggerPosition = { ...graph.nodes.find(node => node.id === VISUAL_TRIGGER_ID)!.position };
     next.blocks.forEach(block => { block.position = { ...graph.nodes.find(node => node.id === block.step.id)!.position }; });
   } else if (command.kind === "add" || command.kind === "duplicate") {
-    requireEditor(next.blocks.length < 100, "Limite de 100 blocos atingido.");
+    requireEditor(next.blocks.length < draftLimits.blocks, "Limite de 100 blocos atingido.");
     const previous = command.kind === "duplicate" ? next.blocks.find(block => block.step.id === command.id) : undefined;
     if (command.kind === "duplicate") requireEditor(previous, "Bloco inexistente.");
     const type = command.kind === "add" ? command.type : previous!.step.type;
@@ -136,9 +137,8 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
   } else if (command.kind === "update") {
     const block = next.blocks.find(item => item.step.id === command.id);
     requireEditor(block && command.step.id === block.step.id && command.step.type === block.step.type, "Bloco inválido.");
-    requireEditor(("options" in command.step ? command.step.options.length : 0) <= 12 &&
-      (command.step.type === "CONDITION" ? command.step.branches.length : 0) <= 12, "Limite local de opções atingido.");
-    block.step = clone(command.step);
+    try { block.step = validateDraftStep(command.step); }
+    catch { throw new Error("Campo inválido ou fora do limite de edição do rascunho."); }
   } else if (command.kind === "move") {
     if (command.id === VISUAL_TRIGGER_ID) next.triggerPosition = checkedPosition(command.position);
     else { const block = next.blocks.find(item => item.step.id === command.id); requireEditor(block, "Bloco inexistente."); block.position = checkedPosition(command.position); }
@@ -152,7 +152,7 @@ export function reduceEditor(history: EditorHistory, command: EditorCommand): Ed
     setConnection(next, command.source, command.handle, command.target);
   }
   if (equal(history.present, next)) return history;
-  requireEditor(new TextEncoder().encode(JSON.stringify(next)).byteLength <= MAX_LOCAL_DOCUMENT_BYTES, "Limite local do documento atingido. Reduza o conteúdo antes de continuar.");
+  requireEditor(draftDocumentBytes(draftParts(next)) <= draftLimits.bytes, "Limite local do documento atingido. Reduza o conteúdo antes de continuar.");
   const group = command.kind === "update" ? command.group : undefined;
   return { ...history, present: next, past: group && group === history.group ? history.past
     : [...history.past, clone(history.present)].slice(-HISTORY_LIMIT), future: [], group };

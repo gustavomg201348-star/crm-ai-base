@@ -101,7 +101,7 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test src/lib/chatbot-visual-graph.test.ts
 
       - name: Validate in-memory chatbot editor, history and incomplete graphs
-        run: node --unhandled-rejections=strict --import tsx --test src/lib/chatbot-visual-editor.test.ts
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/chatbot-visual-editor.test.ts src/lib/chatbot-visual-draft.test.ts
 
       - name: Validate OpenCredit commercial identity schemas and safety guards
         run: npx --yes tsx@4.20.6 src/lib/opencredit-commercial-identity-storage.test.ts
@@ -291,6 +291,19 @@ jobs:
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
           OPENCREDIT_SINGLE_INTENT_MIGRATION_POSTGRES_TEST: "1"
+
+      - name: Create isolated visual drafts database
+        run: echo 'CREATE DATABASE qevora_visual_drafts_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+
+      - name: Migrate visual drafts database
+        run: npm run prisma:migrate:prod
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_visual_drafts_test?schema=public
+
+      - name: Validate visual drafts lifecycle, isolation and CAS
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx src/lib/chatbot-visual-draft-postgres.integration.ts
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_visual_drafts_test?schema=public
 
       - name: Apply migration chain to disposable PostgreSQL
         run: npm run prisma:migrate:prod
