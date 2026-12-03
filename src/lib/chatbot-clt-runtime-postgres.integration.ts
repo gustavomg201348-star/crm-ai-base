@@ -398,6 +398,38 @@ async function main() {
     assert.equal(f.sent().length, 1);
   });
 
+  test("closure during final provider call preserves receipt without resurrecting handoff after reopen", async () => {
+    const f = await fixture();
+    const { updateConversationStatus } = await import("./conversation-status.service");
+    await f.start(); await f.drain();
+    await f.option("clt_human"); await f.drain(1);
+    let entered!: () => void, free!: () => void;
+    const waiting = new Promise<void>(resolve => { entered = resolve; });
+    const held = new Promise<void>(resolve => { free = resolve; });
+    transportBarrier = () => { entered(); return held; };
+    const send = f.drain(1);
+    try {
+      await Promise.race([waiting, send.then(() => { throw new Error("dispatch was never reached"); })]);
+      await updateConversationStatus(database, { ...f.scope, actorUserId: f.user.id, status: "RESOLVED" });
+      const inFlight = await db.outboundOperation.findFirstOrThrow({ where: { ...f.scope, status: "DISPATCHING" } });
+      assert(inFlight.activeSlot); assert(inFlight.reservationToken);
+      await updateConversationStatus(database, { ...f.scope, actorUserId: f.user.id, status: "OPEN" });
+      await db.leadAssignmentSetting.create({ data: { companyId: f.company.id, mode: "ROUND_ROBIN" } });
+      await db.userAvailability.upsert({ where: { userId: f.agent.id }, create: { userId: f.agent.id,
+        companyId: f.company.id, status: "ONLINE" }, update: { status: "ONLINE" } });
+    } finally {
+      free(); transportBarrier = undefined; await send;
+    }
+    assert.equal((await f.dto())?.status, "CLOSED");
+    assert.equal((await f.owner())?.state, "HUMAN_QUEUE");
+    assert.equal((await f.thread()).agentId, null);
+    assert.equal((await f.thread()).aiPaused, true);
+    const recorded = await db.outboundOperation.findMany({ where: { ...f.scope, origin: "CHATBOT" } });
+    assert(recorded.every(operation => operation.status === "SENT"));
+    await f.drain();
+    assert.equal(f.sent().length, 2);
+  });
+
   test("existing AI authority prevents admission", async () => {
     const f = await fixture();
     const service = createConversationAuthorityService(database);

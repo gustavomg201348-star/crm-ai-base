@@ -121,7 +121,6 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return tx.conversation.update({
         where: { id: conversation.id },
         data: {
-          status: conversation.status,
           unreadCount: { increment: 1 },
           lastReadAt: conversation.lastReadAt,
           lastMessageAt: now,

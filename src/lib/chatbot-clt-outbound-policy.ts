@@ -68,7 +68,14 @@ export async function withCltHumanSend<T>(db: PrismaClient, scope: AuthorityScop
       if (!await tx.conversationAuthority.findFirst({ where: scope })) {
         await authority.adoptSelfClaim({ ...scope, actorUserId: userId, logicalKey: logicalKey + ":claim", reason: "CLT_HUMAN_SEND" })(tx);
       }
-      return storage.lock(tx, scope);
+      const row = await storage.lock(tx, scope);
+      // An explicit, already-authorized human send may resume ownership, never an old automation.
+      if (row.state === "CLOSED") {
+        await authority.changeConversationStatus({ ...scope, actorUserId: userId, logicalKey: logicalKey + ":resume",
+          reason: "HUMAN_SEND_AFTER_CLOSURE", expectedGeneration: row.generation, state: "HUMAN", ownerUserId: userId })(tx);
+        return storage.lock(tx, scope);
+      }
+      return row;
     });
     const operation = await outbound.prepare({ ...scope, actorUserId: userId, origin: "HUMAN", logicalKey,
       expectedGeneration: current.generation, payload: { kind: "clt_human_send" } });

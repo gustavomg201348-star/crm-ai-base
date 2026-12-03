@@ -115,10 +115,13 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
         await createActivity(tx, { contactId: c.contactId, userId: current.actorUserId, type: "MESSAGE_SENT", title: "Mensagem enviada", detail: current.body });
         const sentAt = current.dispatchStartedAt ?? current.createdAt;
         // A delayed reconciliation records history without rewinding newer attendance activity.
-        if (!c.lastMessageAt || c.lastMessageAt <= sentAt) await tx.conversation.update({ where: { id: c.id }, data: {
+        if (!c.lastMessageAt || c.lastMessageAt <= sentAt) {
+          await tx.conversation.updateMany({ where: { id: c.id, status: "PENDING" }, data: { status: "OPEN" } });
+          await tx.conversation.update({ where: { id: c.id }, data: {
           ...(c.agentId || !snapshot.assignAgent || c.updatedAt > sentAt ? {} : { agent: { connect: { id: current.actorUserId } } }),
-          status: c.status === "PENDING" ? "OPEN" : c.status, unreadCount: 0, lastReadAt: sentAt, lastMessageAt: sentAt,
+          unreadCount: 0, lastReadAt: sentAt, lastMessageAt: sentAt,
           lastMessagePreview: current.body, contact: { update: { lastMessage: current.body } } } });
+        }
         await tx.manualTextSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });
       }
       return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationInclude });
