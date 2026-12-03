@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, ReactFlowProvider, useNodesInitialized, useNodesState, useReactFlow, type Connection } from "@xyflow/react";
-import { BookOpen, CheckCircle2, Eye, FilePlus2, Focus, GitBranch, Info, LockKeyhole, Maximize2, Minimize2, Minus, Pencil, Plus, Redo2, RotateCcw, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
+import { BookOpen, CheckCircle2, Eye, FilePlus2, Focus, GitBranch, Info, LockKeyhole, Maximize2, Minimize2, Minus, Pencil, Play, Plus, Redo2, RotateCcw, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
 import { createEditorHistory, editorDocumentToGraph, editorIsDirty, reduceEditor, validateEditorDocument, type EditorCommand, type EditorHistory } from "@/lib/chatbot-visual-editor";
 import { draftLimits } from "@/lib/chatbot-visual-draft-limits";
 import { draftViewportIsDirty, draftViewportState, reduceDraftViewport, type DraftViewport } from "@/lib/chatbot-visual-draft-viewport";
+import { createSimulationViewportWork } from "@/lib/chatbot-simulation-viewport";
 import type { ChatbotStep } from "@/lib/chatbot-definition";
 import { VISUAL_TRIGGER_ID } from "@/lib/chatbot-visual-graph";
 import type { FlowEdge, FlowNode } from "@/lib/chatbot-visual-types";
@@ -14,11 +15,14 @@ import { DraftRequestError, draftMutation, draftRequest, type VisualDraft } from
 import type { EditorDocument } from "@/lib/chatbot-visual-editor";
 import { FlowDetailsPanel } from "./FlowDetailsPanel";
 import { nodeTypes, stepPresentation } from "./FlowNodes";
+import { replyToSimulation, restartSimulation, startSimulation, stopSimulation, type Simulation } from "@/lib/chatbot-visual-simulator";
+import { SimulationPanel } from "./SimulationPanel";
 import "@xyflow/react/dist/style.css";
 import "./flow-viewer.css";
 import "./flow-editor.css";
+import "./flow-simulator.css";
 
-type Props = { definition?: unknown; draft?: VisualDraft; flowName: string; versionLabel: string; triggerLabel: string; onClose: () => void; onSaved?: () => void; onReload?: () => Promise<void> };
+type Props = { definition?: unknown; draft?: VisualDraft; simulateOnOpen?: boolean; flowName: string; versionLabel: string; triggerLabel: string; onClose: () => void; onSaved?: () => void; onReload?: () => Promise<void> };
 type State = { history: EditorHistory; error: string };
 function reducer(state: State, command: EditorCommand | { kind: "saved"; document: EditorDocument }): State {
   if (command.kind === "saved") return { ...state, history: { ...state.history, original: command.document, group: undefined } };
@@ -34,10 +38,20 @@ export default function ChatbotFlowEditor(props: Props) {
   return <ReactFlowProvider><EditorCanvas {...props} initial={initial} /></ReactFlowProvider>;
 }
 
-function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, onClose, onSaved, onReload }: Props & { initial: EditorHistory }) {
+function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, triggerLabel, onClose, onSaved, onReload }: Props & { initial: EditorHistory }) {
   const [{ history, error }, dispatch] = useReducer(reducer, initial, history => ({ history, error: "" }));
   const [mode, setMode] = useState<"view" | "edit">("edit");
-  const editing = mode === "edit";
+  const [simulation, setSimulation] = useState<{ session: Simulation; document: EditorDocument; viewport: DraftViewport | null;
+    selectedId?: string; mobilePanel?: "library" | "inspector" | null } | null>(() => {
+    if (!simulateOnOpen) return null;
+    const definition = validateEditorDocument(initial.present).definition;
+    return definition ? { session: startSimulation(definition), document: structuredClone(initial.present), viewport: null } : null;
+  });
+  const [simulationError, setSimulationError] = useState("");
+  const [restoring, setRestoring] = useState(false);
+  const simulating = simulation !== null;
+  const [viewportWork] = useState(() => createSimulationViewportWork({ request: callback => requestAnimationFrame(callback), cancel: id => cancelAnimationFrame(id) }, simulating ? "simulation" : "editor"));
+  const editing = mode === "edit" && !simulating;
   const [name, setName] = useState(flowName);
   const [savedName, setSavedName] = useState(flowName);
   const [revision, setRevision] = useState(draft?.revision ?? 0);
@@ -51,9 +65,16 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
   const viewportReady = !isDraft || viewport !== null;
   const documentDirty = useMemo(() => editorIsDirty(history), [history]);
   const dirty = documentDirty || name !== savedName || draftViewportIsDirty(viewport);
-  const document = draft || editing ? history.present : history.original;
+  const document = simulation?.document ?? (draft || mode === "edit" ? history.present : history.original);
   const validation = useMemo(() => validateEditorDocument(document), [document]);
-  const graph = useMemo(() => editorDocumentToGraph(document, editing, editing ? validation.issues : []), [document, editing, validation.issues]);
+  const graph = useMemo(() => {
+    const projected = editorDocumentToGraph(document, editing, editing ? validation.issues : []);
+    if (!simulation) return projected;
+    return { ...projected, nodes: projected.nodes.map(node => ({ ...node, data: { ...node.data,
+      simulationState: node.id === simulation.session.plan.state.stepId ? "current" as const : simulation.session.visited.includes(node.id) ? "visited" as const : undefined } })),
+      edges: projected.edges.map(edge => simulation.session.links.some(link => link.source === edge.source && link.target === edge.target && link.kind === edge.data?.kind && link.index === edge.data.index) || edge.source === VISUAL_TRIGGER_ID
+        ? { ...edge, style: { ...edge.style, stroke: "#059669", strokeWidth: 2.5 } } : edge) };
+  }, [document, editing, validation.issues, simulation]);
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(graph.nodes);
   const [selectedId, setSelectedId] = useState<string | undefined>(document.entryId ?? undefined);
   const selectedRef = useRef(selectedId);
@@ -61,16 +82,34 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
   const [expanded, setExpanded] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<"library" | "inspector" | null>(null);
   const dialog = useRef<HTMLDivElement>(null), canvas = useRef<HTMLDivElement>(null), close = useRef<HTMLButtonElement>(null);
-  const layoutFrame = useRef<number | undefined>(undefined);
-  const { fitView, zoomIn, zoomOut, screenToFlowPosition, getViewport, setViewport } = useReactFlow<FlowNode, FlowEdge>();
+  const escapeAction = useRef<() => void>(() => {});
+  const { fitView, zoomIn, zoomOut, screenToFlowPosition, getViewport, setViewport, viewportInitialized } = useReactFlow<FlowNode, FlowEdge>();
   const nodesInitialized = useNodesInitialized();
-  const trackViewport = useCallback((current: DraftViewport) => dispatchViewport({ kind: "move", viewport: current }), []);
-  const center = useCallback(() => { void fitView({ padding: 0.16, maxZoom: 1, duration: 200 }); }, [fitView]);
-  const afterCanvasLayout = useCallback((action: () => void) => {
-    if (layoutFrame.current !== undefined) cancelAnimationFrame(layoutFrame.current);
-    layoutFrame.current = requestAnimationFrame(() => { layoutFrame.current = requestAnimationFrame(action); });
+  const simulatedStep = simulation?.session.plan.state.stepId;
+  const simulatedStepRef = useRef(simulatedStep); simulatedStepRef.current = simulatedStep;
+  const initialFitDone = useRef(false);
+  const lifetime = useRef({ active: false });
+  const trackViewport = useCallback((current: DraftViewport) => {
+    if (viewportWork.phase === "editor") dispatchViewport({ kind: "move", viewport: current });
+  }, [viewportWork]);
+  const center = useCallback(() => { void viewportWork.run(() => fitView({ padding: 0.16, maxZoom: 1, duration: viewportWork.phase === "simulation" ? 0 : 200 })); }, [fitView, viewportWork]);
+  const afterCanvasLayout = useCallback((action: () => void) => viewportWork.schedule(action), [viewportWork]);
+  useEffect(() => {
+    const presence = lifetime.current; presence.active = true;
+    return () => {
+      presence.active = false;
+      // Strict Mode replays effects in the same task; actual unmount still cancels before another frame.
+      queueMicrotask(() => { if (!presence.active) viewportWork.dispose(); });
+    };
+  }, [viewportWork]);
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault(); event.stopImmediatePropagation(); escapeAction.current();
+    };
+    window.document.addEventListener("keydown", escape, true);
+    return () => window.document.removeEventListener("keydown", escape, true);
   }, []);
-  useEffect(() => () => { if (layoutFrame.current !== undefined) cancelAnimationFrame(layoutFrame.current); }, []);
   useEffect(() => {
     if (!graph.nodes.some(node => node.id === selectedRef.current)) { selectedRef.current = undefined; setSelectedId(undefined); }
     setNodes(graph.nodes.map(node => ({ ...node, selected: node.id === selectedRef.current })));
@@ -88,23 +127,84 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   useEffect(() => {
-    if (!canvas.current || isDraft) return;
-    const observer = new ResizeObserver(() => afterCanvasLayout(center)); observer.observe(canvas.current);
+    if (!canvas.current) return;
+    let previous = canvas.current.getBoundingClientRect();
+    const observer = new ResizeObserver(() => afterCanvasLayout(() => {
+      const current = canvas.current?.getBoundingClientRect();
+      if (!current) return;
+      const resized = previous.width !== current.width || previous.height !== current.height;
+      previous = current;
+      const stepId = simulatedStepRef.current;
+      if (viewportWork.phase === "simulation" && stepId) void viewportWork.run(() => fitView({ nodes: [{ id: stepId }], padding: 0.5, maxZoom: 0.9, duration: 0 }));
+      else if (!isDraft && resized) center();
+    })); observer.observe(canvas.current);
     return () => observer.disconnect();
-  }, [center, afterCanvasLayout, isDraft]);
+  }, [center, afterCanvasLayout, isDraft, fitView, viewportWork]);
   useEffect(() => {
-    if (!isDraft || viewportReady || !nodesInitialized) return;
+    if (!isDraft && !initialFitDone.current && nodesInitialized && viewportInitialized) {
+      initialFitDone.current = true;
+      if (viewportWork.phase === "editor") afterCanvasLayout(center);
+    }
+  }, [isDraft, nodesInitialized, viewportInitialized, viewportWork, afterCanvasLayout, center]);
+  useEffect(() => {
+    if (!isDraft || viewportReady || !nodesInitialized || !viewportInitialized) return;
     let active = true;
     const finish = () => {
-      if (active) dispatchViewport({ kind: "initialize", viewport: getViewport() });
+      if (active && viewportWork.phase === "editor") dispatchViewport({ kind: "initialize", viewport: getViewport() });
     };
     // Fit only once for a draft without saved geometry. Its initial fit is the clean baseline.
-    void fitView({ padding: 0.16, maxZoom: 1 }).then(finish, finish);
+    void viewportWork.run(() => fitView({ padding: 0.16, maxZoom: 1 })).then(finish, finish);
     return () => { active = false; };
-  }, [isDraft, viewportReady, nodesInitialized, fitView, getViewport]);
+  }, [isDraft, viewportReady, nodesInitialized, viewportInitialized, fitView, getViewport, viewportWork]);
+  useEffect(() => {
+    if (simulatedStep && nodesInitialized) afterCanvasLayout(() => {
+      void viewportWork.run(() => fitView({ nodes: [{ id: simulatedStep }], padding: 0.5, maxZoom: 0.9, duration: 0 }));
+    });
+  }, [simulatedStep, nodesInitialized, fitView, afterCanvasLayout, viewportWork]);
+
+  function testFlow() {
+    if (viewportWork.phase !== "editor") return;
+    const result = validateEditorDocument(document);
+    if (!result.definition) {
+      setSimulationError("Não é possível testar: corrija as pendências do fluxo.");
+      setMode("edit");
+      setMobilePanel("library");
+      return;
+    }
+    try {
+      const session = startSimulation(result.definition);
+      const snapshot = { session, document: structuredClone(document), viewport: { ...getViewport() }, selectedId, mobilePanel };
+      if (!viewportWork.beginSimulation()) return;
+      setSimulation(snapshot);
+      setSimulationError(""); setSelectedEdgeId(undefined);
+    } catch { setSimulationError("Não foi possível iniciar a simulação isolada."); }
+  }
+  async function closeSimulation() {
+    if (!simulation) return;
+    const ticket = viewportWork.beginRestore();
+    if (ticket === null) return;
+    const target = simulation.viewport;
+    setRestoring(true); setSimulation(null);
+    selectedRef.current = simulation.selectedId; setSelectedId(simulation.selectedId); setSelectedEdgeId(undefined);
+    setMobilePanel(simulation.mobilePanel ?? null);
+    const restored = await viewportWork.restore(ticket, {
+      readLayout: () => {
+        const rect = canvas.current?.getBoundingClientRect();
+        return rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
+      },
+      apply: () => {
+        setNodes(current => current.map(node => ({ ...node, selected: node.id === simulation.selectedId })));
+        return target ? setViewport(target, { duration: 0 }) : fitView({ padding: 0.16, maxZoom: 1, duration: 0 });
+      },
+      readViewport: getViewport, target
+    });
+    if (!lifetime.current.active || viewportWork.phase === "disposed") return;
+    if (restored) { setRestoring(false); setSimulationError(""); }
+    else setSimulationError("Não foi possível restaurar o canvas. Feche e reabra o editor antes de continuar.");
+  }
 
   async function saveDraft() {
-    if (!draft || !viewportReady || mutationLock.current || conflict) return;
+    if (!draft || !viewportReady || mutationLock.current || conflict || viewportWork.phase !== "editor") return;
     if (!name.trim()) { setSaveError("Informe o nome do rascunho."); return; }
     mutationLock.current = true;
     setSaving(true);
@@ -140,11 +240,12 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
   }
 
   function select(id?: string, focus = false) {
+    if (viewportWork.phase === "restoring" || viewportWork.phase === "disposed") return;
     selectedRef.current = id; setSelectedId(id); setSelectedEdgeId(undefined);
     setNodes(previous => previous.map(node => ({ ...node, selected: node.id === id })));
-    dispatch({ kind: "endGroup" });
+    if (viewportWork.phase === "editor") dispatch({ kind: "endGroup" });
     if (id) setMobilePanel("inspector");
-    if (focus && id) afterCanvasLayout(() => { void fitView({ nodes: [{ id }], padding: 0.4, maxZoom: 0.9, duration: 200 }); });
+    if (focus && id) afterCanvasLayout(() => { void viewportWork.run(() => fitView({ nodes: [{ id }], padding: 0.4, maxZoom: 0.9, duration: viewportWork.phase === "simulation" ? 0 : 200 })); });
   }
   function discard(action: "close" | "empty" | "restore") {
     if (mutationLock.current) return;
@@ -154,7 +255,7 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
       if (action === "restore") setName(savedName);
       dispatch({ kind: action });
       select(action === "restore" ? history.original.entryId ?? undefined : undefined);
-      if (action === "restore" && viewport) void setViewport(viewport.baseline);
+      if (action === "restore" && viewport) void viewportWork.run(() => setViewport(viewport.baseline));
       else afterCanvasLayout(center);
     }
   }
@@ -195,10 +296,10 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: String(edge.style?.stroke ?? "#94a3b8") }
   })), [graph.edges, editing, selectedEdgeId]);
   const issueCount = validation.issues.length;
+  escapeAction.current = () => { if (simulating) void closeSimulation(); else if (!restoring) discard("close"); };
 
-  return <div className="q-flow-backdrop"><div ref={dialog} className={`q-flow-dialog q-editor-dialog${expanded ? " is-expanded" : ""}`} role="dialog" aria-modal="true" aria-labelledby="q-editor-title" onKeyDown={event => {
-    if (event.key === "Escape") { event.stopPropagation(); discard("close"); }
-    if (editing && (event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
+  return <div className="q-flow-backdrop"><div ref={dialog} className={`q-flow-dialog q-editor-dialog${expanded ? " is-expanded" : ""}${simulating ? " is-simulation-active" : ""}`} role="dialog" aria-modal="true" aria-labelledby="q-editor-title" onKeyDown={event => {
+    if (editing && !restoring && (event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) {
       event.preventDefault(); dispatch({ kind: event.shiftKey || event.key.toLowerCase() === "y" ? "redo" : "undo" });
     }
     if (event.key !== "Tab") return;
@@ -208,39 +309,41 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
     else if (!event.shiftKey && window.document.activeElement === last) { event.preventDefault(); first?.focus(); }
   }}>
     <header className="q-flow-header q-editor-header">
-      <div className="q-flow-title-group"><span className="q-flow-eyebrow">{draft ? "Rascunho" : editing ? "Cópia temporária" : "Definição original"} · {versionLabel}</span><h2 id="q-editor-title">{name || "Rascunho"}</h2></div>
-      <div className="q-editor-modes" role="group" aria-label="Modo do fluxo">{(["view", "edit"] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => {
+      <div className="q-flow-title-group"><span className="q-flow-eyebrow">{simulating ? "Snapshot de teste" : draft ? "Rascunho" : editing ? "Cópia temporária" : "Definição original"} · {versionLabel}</span><h2 id="q-editor-title">{name || "Rascunho"}</h2></div>
+      <div className="q-editor-modes" role="group" aria-label="Modo do fluxo">{(["view", "edit"] as const).map(value => <button key={value} type="button" disabled={simulating || restoring} aria-pressed={mode === value} onClick={() => {
         setMode(value); select((!draft && value === "view" ? history.original : history.present).entryId ?? undefined);
       }}>{value === "view" ? <Eye size={15} /> : <Pencil size={15} />}{value === "view" ? "Visualização" : "Edição"}</button>)}</div>
-      <div className="q-flow-header-actions"><button type="button" title={expanded ? "Restaurar tamanho" : "Expandir editor"} aria-label={expanded ? "Restaurar tamanho" : "Expandir editor"} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>
+      <div className="q-flow-header-actions"><button type="button" disabled={restoring} title={expanded ? "Restaurar tamanho" : "Expandir editor"} aria-label={expanded ? "Restaurar tamanho" : "Expandir editor"} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>
         <button ref={close} type="button" title="Fechar editor" aria-label="Fechar editor" onClick={() => discard("close")}><X size={20} /></button></div>
     </header>
     <div className="q-editor-toolbar">
       <div className="q-editor-tool-group">
-        <button type="button" title="Desfazer" aria-label="Desfazer" disabled={!editing || !history.past.length} onClick={() => dispatch({ kind: "undo" })}><Undo2 size={17} /></button>
-        <button type="button" title="Refazer" aria-label="Refazer" disabled={!editing || !history.future.length} onClick={() => dispatch({ kind: "redo" })}><Redo2 size={17} /></button>
+        <button type="button" title="Desfazer" aria-label="Desfazer" disabled={!editing || restoring || !history.past.length} onClick={() => dispatch({ kind: "undo" })}><Undo2 size={17} /></button>
+        <button type="button" title="Refazer" aria-label="Refazer" disabled={!editing || restoring || !history.future.length} onClick={() => dispatch({ kind: "redo" })}><Redo2 size={17} /></button>
         <span className="q-editor-tool-divider" />
-        <button type="button" title="Novo fluxo vazio" aria-label="Novo fluxo vazio" disabled={!editing} onClick={() => discard("empty")}><FilePlus2 size={17} /></button>
-        <button type="button" title="Restaurar definição original" aria-label="Restaurar definição original" disabled={!editing || !dirty} onClick={() => discard("restore")}><RotateCcw size={17} /></button>
-        <button type="button" title="Excluir seleção" aria-label="Excluir seleção" disabled={!editing || (!selectedEdge && (!selectedBlock || selectedId === VISUAL_TRIGGER_ID))} onClick={removeSelection}><Trash2 size={17} /></button>
+        <button type="button" title="Novo fluxo vazio" aria-label="Novo fluxo vazio" disabled={!editing || restoring} onClick={() => discard("empty")}><FilePlus2 size={17} /></button>
+        <button type="button" title="Restaurar definição original" aria-label="Restaurar definição original" disabled={!editing || restoring || !dirty} onClick={() => discard("restore")}><RotateCcw size={17} /></button>
+        <button type="button" title="Excluir seleção" aria-label="Excluir seleção" disabled={!editing || restoring || (!selectedEdge && (!selectedBlock || selectedId === VISUAL_TRIGGER_ID))} onClick={removeSelection}><Trash2 size={17} /></button>
+        <button type="button" className="q-sim-launch" disabled={!viewportReady || simulating || restoring || saving} onClick={testFlow}><Play size={16} />Testar fluxo</button>
       </div>
-      <div className="q-editor-status" aria-live="polite"><span className={issueCount ? "is-invalid" : "is-valid"}>{issueCount ? <TriangleAlert size={14} /> : <CheckCircle2 size={14} />}{issueCount ? `${issueCount} pendência(s)` : "Fluxo válido"}</span>
+      <div className="q-editor-status" aria-live="polite"><span className={issueCount ? "is-invalid" : "is-valid"}>{issueCount ? <TriangleAlert size={14} /> : <CheckCircle2 size={14} />}{restoring ? "Restaurando canvas…" : issueCount ? `${issueCount} pendência(s)` : "Fluxo válido"}</span>
         <span className={dirty ? "q-editor-dirty" : ""}>{dirty ? "Alterações não salvas" : saved ? "Salvo" : "Sem alterações locais"}</span></div>
       <div className="q-editor-mobile-tools"><button type="button" title="Biblioteca de blocos" aria-label="Biblioteca de blocos" disabled={!editing} aria-pressed={mobilePanel === "library"} onClick={() => setMobilePanel(value => value === "library" ? null : "library")}><BookOpen size={17} /></button>
         <button type="button" title="Configuração do bloco" aria-label="Configuração do bloco" aria-pressed={mobilePanel === "inspector"} onClick={() => setMobilePanel(value => value === "inspector" ? null : "inspector")}><Info size={17} /></button></div>
     </div>
     {draft && <div className="flex flex-wrap items-end gap-2 border-b border-slate-200 bg-white px-4 py-2">
       <label className="min-w-0 flex-1 text-xs font-semibold text-slate-700">Nome do rascunho
-        <input maxLength={120} value={name} onChange={event => setName(event.target.value)}
+        <input maxLength={120} value={name} disabled={simulating || restoring} onChange={event => setName(event.target.value)}
           className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-1 text-sm" />
       </label>
-      <button type="button" onClick={() => void saveDraft()} disabled={!viewportReady || saving || conflict}
+      <button type="button" onClick={() => void saveDraft()} disabled={!viewportReady || saving || conflict || simulating || restoring}
         className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving ? "Salvando…" : "Salvar rascunho"}</button>
-      {conflict && <button type="button" disabled={saving} onClick={() => void reloadDraft()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Carregar revisão atual</button>}
+      {conflict && <button type="button" disabled={saving || simulating || restoring} onClick={() => void reloadDraft()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Carregar revisão atual</button>}
     </div>}
     {saveError && <p className="q-editor-error" role="alert">{conflict ? "Conflito de revisão. A cópia local foi preservada. " : ""}{saveError}</p>}
+    {simulationError && <p className="q-editor-error" role="alert">{simulationError}</p>}
     {error && <p className="q-editor-error" role="alert">{error}</p>}
-    <div inert={!viewportReady} className={`q-editor-workspace ${editing ? "is-editing" : "is-viewing"}${mobilePanel ? ` panel-${mobilePanel}` : ""}`}>
+    <div inert={!viewportReady || restoring} aria-busy={restoring} className={`q-editor-workspace ${editing ? "is-editing" : "is-viewing"}${simulating ? " is-simulating" : ""}${mobilePanel ? ` panel-${mobilePanel}` : ""}`}>
       {editing && <aside className="q-editor-library" aria-label="Biblioteca de blocos"><h3>Blocos</h3><div className="q-editor-library-items">{(Object.keys(stepPresentation) as ChatbotStep["type"][]).map(type => {
         const { icon: Icon, title, color } = stepPresentation[type];
         return <button type="button" key={type} disabled={document.blocks.length >= draftLimits.blocks} aria-label={`Adicionar ${title}`} onClick={() => add(type)}><span style={{ color }}><Icon size={17} /></span><span>{title}</span><Plus size={13} /></button>;
@@ -252,10 +355,11 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
           changes.getByType("remove").forEach(change => changes.remove(change));
           onNodesChange(changes);
         }}
-          nodesConnectable={editing} edgesReconnectable={editing} elevateEdgesOnSelect={false} deleteKeyCode={null} minZoom={0.1} maxZoom={1.8} defaultViewport={draft?.viewport ?? undefined} fitView={!isDraft} onViewportChange={isDraft ? trackViewport : undefined} fitViewOptions={{ padding: 0.16, maxZoom: 1 }}
+          nodesDraggable={!simulating && !restoring} nodesConnectable={editing && !restoring} edgesReconnectable={editing && !restoring} elevateEdgesOnSelect={false} deleteKeyCode={null} minZoom={0.1} maxZoom={1.8} defaultViewport={draft?.viewport ?? undefined} onViewportChange={isDraft ? trackViewport : undefined}
           onNodeClick={(_event, node) => select(node.id)} onEdgeClick={(_event, edge) => { selectedRef.current = undefined; setSelectedId(undefined); setSelectedEdgeId(edge.id); setMobilePanel("inspector"); }}
           onPaneClick={() => { select(); setSelectedEdgeId(undefined); }}
           onSelectionChange={({ nodes: selection, edges: selectedEdges }) => {
+            if (viewportWork.phase !== "editor") return;
             if (selection[0]) { selectedRef.current = selection[0].id; setSelectedId(selection[0].id); setSelectedEdgeId(undefined); }
             else if (selectedEdges[0]) { selectedRef.current = undefined; setSelectedId(undefined); setSelectedEdgeId(selectedEdges[0].id); }
           }}
@@ -269,14 +373,18 @@ function EditorCanvas({ initial, draft, flowName, versionLabel, triggerLabel, on
         </ReactFlow>
         {!document.blocks.length && <div className="q-editor-empty"><GitBranch size={28} /><strong>Fluxo vazio</strong></div>}
         <nav className="q-flow-toolbar" aria-label="Controles do canvas">{[
-          { name: "Ampliar", Icon: Plus, action: () => void zoomIn({ duration: 150 }) },
-          { name: "Reduzir", Icon: Minus, action: () => void zoomOut({ duration: 150 }) },
+          { name: "Ampliar", Icon: Plus, action: () => void viewportWork.run(() => zoomIn({ duration: simulating ? 0 : 150 })) },
+          { name: "Reduzir", Icon: Minus, action: () => void viewportWork.run(() => zoomOut({ duration: simulating ? 0 : 150 })) },
           { name: "Centralizar fluxo", Icon: Focus, action: center },
           { name: "Reorganizar blocos", Icon: RotateCcw, action: () => { if (editing) dispatch({ kind: "arrange" }); afterCanvasLayout(center); } }
-        ].map(({ name, Icon, action }) => <button key={name} type="button" title={name} aria-label={name} disabled={!editing && name === "Reorganizar blocos"} onClick={action}><Icon size={17} /></button>)}</nav>
+        ].map(({ name, Icon, action }) => <button key={name} type="button" title={name} aria-label={name} disabled={restoring || (!editing && name === "Reorganizar blocos")} onClick={action}><Icon size={17} /></button>)}</nav>
       </div>
       <div className="q-editor-inspector-slot">
-        {!editing ? <FlowDetailsPanel node={selected} triggerLabel={triggerLabel} /> : selectedBlock ? <EditorBlockPanel step={selectedBlock.step} document={document} issues={validation.issues}
+        {simulation ? <SimulationPanel simulation={simulation.session} onReply={reply => setSimulation(current => current ? { ...current, session: replyToSimulation(current.session, reply) } : null)}
+          onRestart={() => setSimulation(current => current ? { ...current, session: restartSimulation(current.session) } : null)}
+          onStop={() => setSimulation(current => current ? { ...current, session: stopSimulation(current.session) } : null)}
+          onClose={closeSimulation} onLocate={id => select(id, true)} />
+        : !editing ? <FlowDetailsPanel node={selected} triggerLabel={triggerLabel} /> : selectedBlock ? <EditorBlockPanel step={selectedBlock.step} document={document} issues={validation.issues}
           onChange={(step, group) => dispatch({ kind: "update", id: selectedBlock.step.id, step, group })} onEndGroup={() => dispatch({ kind: "endGroup" })}
           onDuplicate={duplicate} onRemove={removeSelection} onEntry={() => dispatch({ kind: "entry", id: selectedBlock.step.id })} />
         : selectedEdge ? <aside className="q-editor-inspector"><h3>Conexão selecionada</h3><p className="q-editor-fixed-value">{selectedEdge.source} · {String(selectedEdge.label || "Próxima etapa")}</p>

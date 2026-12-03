@@ -1,7 +1,7 @@
 import type { Edge, Node } from "@xyflow/react";
 import type { ChatbotStep } from "./chatbot-definition";
 
-type EditorPresentation = { editable?: boolean; entry?: boolean; issues?: string[] };
+type EditorPresentation = { editable?: boolean; entry?: boolean; issues?: string[]; simulationState?: "current" | "visited" };
 export type StepData = { kind: "step"; step: ChatbotStep; order: number } & EditorPresentation;
 export type TriggerData = { kind: "trigger" } & EditorPresentation;
 export type FlowNode = Node<StepData | TriggerData, "step" | "trigger">;

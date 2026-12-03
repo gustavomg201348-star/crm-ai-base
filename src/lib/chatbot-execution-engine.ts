@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { chatbotSha256 } from "./chatbot-sha256";
 import { ChatbotError, validateChatbotDefinition, type ChatbotStep } from "./chatbot-definition";
 import { canonicalChatbotValue } from "./chatbot-canonical";
 
@@ -53,7 +53,7 @@ function time(value: unknown) {
   return Date.parse(value);
 }
 function promptIdentity(key: string, definitionFingerprint: string, stepId: string, issuedRevision: number) {
-  return createHash("sha256").update(canonicalChatbotValue([key, definitionFingerprint, stepId, issuedRevision])).digest("hex");
+  return chatbotSha256(canonicalChatbotValue([key, definitionFingerprint, stepId, issuedRevision]));
 }
 function eventFingerprint(event: EngineEvent, delivery?: PromptDelivery | null) {
   reference(event.id); time(event.occurredAt);
@@ -78,9 +78,9 @@ function eventFingerprint(event: EngineEvent, delivery?: PromptDelivery | null) 
     ensure(event.optionId !== null || event.title !== null, "INVALID_EVENT");
     content = [event.optionId, event.title];
   }
-  return createHash("sha256").update(canonicalChatbotValue([
+  return chatbotSha256(canonicalChatbotValue([
     event.kind, event.occurredAt, content, event.reply ?? null, delivery ?? null
-  ])).digest("hex");
+  ]));
 }
 
 // Pure planner. The runtime proves authority and commits its output.
@@ -102,7 +102,7 @@ export function planChatbotExecution(input: {
   ensure(input.version.status === "PUBLISHED", "VERSION_NOT_PUBLISHED");
   const definition = validateChatbotDefinition(input.version.definition);
   canonicalChatbotValue(input.version.definition);
-  const definitionFingerprint = createHash("sha256").update(canonicalChatbotValue(definition)).digest("hex");
+  const definitionFingerprint = chatbotSha256(canonicalChatbotValue(definition));
   const steps = new Map(definition.steps.map(step => [step.id, step]));
   ensure(Number.isSafeInteger(input.expectedRevision) && input.expectedRevision >= 0, "INVALID_REVISION");
   const maxSteps = input.maxSteps ?? 100;
@@ -238,7 +238,7 @@ export function planChatbotExecution(input: {
         stepId: step.id, issuedRevision: state.revision, kind: step.type
       };
       result.commands.push({
-        idempotencyKey: createHash("sha256").update(JSON.stringify([key, input.event.id, fingerprint, step.id])).digest("hex"),
+        idempotencyKey: chatbotSha256(JSON.stringify([key, input.event.id, fingerprint, step.id])),
         payload: step, prompt
       });
       if (step.type === "TEXT") state.stepId = step.next;

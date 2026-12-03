@@ -103,6 +103,9 @@ jobs:
       - name: Validate in-memory chatbot editor, history and incomplete graphs
         run: node --unhandled-rejections=strict --import tsx --test src/lib/chatbot-visual-editor.test.ts src/lib/chatbot-visual-draft.test.ts
 
+      - name: Validate isolated visual chatbot simulator and browser planner parity
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/chatbot-visual-simulator.test.ts
+
       - name: Validate OpenCredit commercial identity schemas and safety guards
         run: npx --yes tsx@4.20.6 src/lib/opencredit-commercial-identity-storage.test.ts
 
