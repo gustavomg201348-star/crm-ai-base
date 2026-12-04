@@ -5,6 +5,8 @@ on:
   push:
     branches:
       - main
+      # Transitional trigger for the 06C audit branch when pull_request is not delivered.
+      - codex/chatbot-generic-session-persistence-v1
 
 jobs:
   verify:
