@@ -314,6 +314,8 @@ model ChatbotSession {
   activeConversationId String? @unique
   runtimeState         String?
   runtimeActorId       String?
+  runtimeAdapter       String?
+  semanticRevision     Int?
   lastPromptKey        String?
   currentStepId        String
   status               String @default("ACTIVE")

@@ -16,7 +16,7 @@ async function unknownOperations(companyId: string, campaignId: string): Promise
   if (!binding) return null;
   return { companyId, channelId: binding.channelId, status: "UNKNOWN", OR: [
     { origin: "CHATBOT", authority: { conversation: { chatbotSessions: { some: { companyId,
-      channelId: binding.channelId, campaignId, runtimeActorId: { not: null } } } } } },
+      channelId: binding.channelId, campaignId, runtimeAdapter: null, runtimeActorId: { not: null } } } } } },
     { origin: "HUMAN", logicalKey: { startsWith: "clt:human:" }, authority: { conversation: { contact: {
       campaignRecipients: { some: { campaignId } }
     } } } },
