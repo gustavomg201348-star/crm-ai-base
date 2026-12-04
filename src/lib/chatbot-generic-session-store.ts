@@ -7,6 +7,9 @@ import { IsolatedChatbotTurn, type Finalization, type OrderedChatbotCommand, typ
 import { chatbotSha256 } from "./chatbot-sha256";
 import { authorityStorage, type AuthorityDatabase, type AuthorityTx } from "./conversation-authority-storage";
 import { readReplySnapshot } from "./meta-reply-snapshot";
+import { conversationAuthorityTransactionCore } from "./conversation-authority.service";
+import { lockCltCompanyGate } from "./chatbot-clt-company-control";
+import type { AuthenticatedSandboxReceipt, SandboxReceiptVerifier } from "./chatbot-sandbox-receipt";
 
 const adapter = "GENERIC_ISOLATED_V1";
 const origin = "CHATBOT_GENERIC";
@@ -17,7 +20,7 @@ type Start = Extract<TurnInput["inbound"], { kind: "START" }>;
 type Reply = Omit<Extract<TurnInput["inbound"], { kind: "META_REPLY" }>, "delivery" | "unquotedInputEvidence">;
 type Inbound = Start | Reply;
 type Committed = { state: EngineState; delivery: PromptDelivery | null; deliveredAt: string | null };
-type SessionCheckpoint = { wire: 1; generation: string; committed: Committed | null };
+type SessionCheckpoint = { wire: 1; generation: string; committed: Committed | null; sharedAuthority?: true };
 type TurnRecord = {
   wire: 1; event: Inbound; sequenceId: string; pending: EngineState;
   keys: string[]; finalization: Finalization | null;
@@ -50,15 +53,36 @@ function snapshot(session: ChatbotSession) {
   return checkpoint(session).committed;
 }
 
-// Internal, pull-based fixture interface. There is no transport, scheduler, or real authority mutation.
-export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
+// Internal, pull-based sandbox store. No transport or scheduler; shared authority is explicitly opt-in.
+export function createIsolatedChatbotSessionStore(database: AuthorityDatabase,
+  shared?: { actorUserId: string; receipts: SandboxReceiptVerifier }) {
+  shared = shared ? { ...shared } : undefined;
   const storage = authorityStorage(database);
+  const authorityCore = conversationAuthorityTransactionCore(database);
+
+  async function release(tx: AuthorityTx, scope: EngineScope, session: ChatbotSession, reason: string) {
+    if (!shared) return;
+    const row = await storage.lock(tx, ledgerScope(scope));
+    if (row.state !== "CHATBOT" || row.generation.toString() !== checkpoint(session).generation) return;
+    await authorityCore.transition({ ...ledgerScope(scope), actorUserId: shared.actorUserId,
+      expectedGeneration: row.generation, state: "HUMAN_QUEUE", reason,
+      logicalKey: "generic-release:" + hash([scope.sessionId, row.generation.toString()]) })(tx);
+    await tx.conversation.update({ where: { id: scope.conversationId }, data: { aiPaused: true } });
+  }
 
   async function locked(tx: AuthorityTx, scope: EngineScope) {
     for (const value of Object.values(scopeWhere(scope))) {
       requireState(typeof value === "string" && value.trim() && value.length <= 256, "INVALID_SCOPE");
     }
     const key = ledgerScope(scope);
+    let enabled = true;
+    if (shared) {
+      const actor = await storage.actor(tx, scope.companyId, shared.actorUserId, true);
+      requireState(actor.role === "ADMIN", "FORBIDDEN");
+      enabled = await lockCltCompanyGate(tx, database.provider, scope.companyId);
+      if (database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "Channel"
+        WHERE id=${scope.channelId} AND "companyId"=${scope.companyId} AND provider='sandbox' FOR SHARE`;
+    }
     if (database.provider === "postgresql") {
       await tx.$queryRaw(Prisma.sql`SELECT c.id FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId"
         WHERE c.id=${scope.conversationId} AND p."companyId"=${scope.companyId}
@@ -71,7 +95,7 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
     requireState(conversation, "SANDBOX_SCOPE_REQUIRED");
     const authority = await storage.lock(tx, key);
     requireState(authority.contactId === scope.contactId, "INVALID_SCOPE");
-    return { conversation, authority };
+    return { conversation, authority, enabled };
   }
 
   async function versionOf(tx: AuthorityTx, scope: EngineScope) {
@@ -86,11 +110,12 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
   async function sessionOf(tx: AuthorityTx, scope: EngineScope) {
     const row = await tx.chatbotSession.findFirst({ where: { ...scopeWhere(scope), runtimeAdapter: adapter } });
     requireState(row && row.semanticRevision !== null, "GENERIC_SESSION_NOT_FOUND");
+    requireState(Boolean(checkpoint(row).sharedAuthority) === Boolean(shared), "SESSION_PROTOCOL_MISMATCH");
     return row;
   }
 
   function active(session: ChatbotSession, gate: Awaited<ReturnType<typeof locked>>, now: Date) {
-    return session.status === "ACTIVE" && session.expiresAt > now && gate.authority.state === "HUMAN_QUEUE" &&
+    return gate.enabled && session.status === "ACTIVE" && session.expiresAt > now && gate.authority.state === (shared ? "CHATBOT" : "HUMAN_QUEUE") &&
       gate.authority.generation.toString() === checkpoint(session).generation &&
       !gate.conversation.agentId && !gate.conversation.aiPaused && ["OPEN", "PENDING", "BOT"].includes(gate.conversation.status);
   }
@@ -166,6 +191,7 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
     requireState(changed.count === 1, "SESSION_CAS_CONFLICT");
     await tx.chatbotEvent.update({ where: { id: event.id }, data: { status: "PROCESSED", processedAt: now,
       payload: canonicalChatbotValue({ ...record, finalization: committed.finalization }) } });
+    if (terminal) await release(tx, scope, session, committed.finalization?.kind === "HANDOFF" ? "GENERIC_HANDOFF" : "GENERIC_END");
     return status;
   }
 
@@ -180,19 +206,45 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
     const keys = events.flatMap(row => (JSON.parse(row.payload) as TurnRecord).keys);
     await tx.outboundOperation.updateMany({ where: { ...ledgerScope(scope), origin, logicalKey: { in: keys },
       status: { in: ["PREPARED", "RESERVED"] } }, data: { status: "CANCELED", activeSlot: null, reservationToken: null, leaseUntil: null } });
+    await release(tx, scope, session, expire ? "GENERIC_EXPIRED" : "GENERIC_CLOSED");
   }
 
   return {
+    initialize(scope: EngineScope) {
+      requireState(shared, "SHARED_AUTHORITY_REQUIRED");
+      scope = { ...scope };
+      for (const value of Object.values(scopeWhere(scope))) requireState(typeof value === "string" && value.trim(), "INVALID_SCOPE");
+      return storage.transaction(async tx => {
+        if (database.provider === "postgresql") {
+          await tx.$queryRaw`SELECT id FROM "Channel" WHERE id=${scope.channelId} AND "companyId"=${scope.companyId} AND provider='sandbox' FOR SHARE`;
+          await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id=${scope.conversationId} AND "channelId"=${scope.channelId} AND "contactId"=${scope.contactId} FOR UPDATE`;
+        }
+        const conversation = await tx.conversation.findFirst({ where: { id: scope.conversationId, contactId: scope.contactId,
+          channelId: scope.channelId, contact: { companyId: scope.companyId }, channelRef: { provider: "sandbox", companyId: scope.companyId } } });
+        requireState(conversation && !conversation.agentId && ["OPEN", "PENDING", "BOT"].includes(conversation.status), "SESSION_NOT_ELIGIBLE");
+        return authorityCore.initializeSandboxQueue({ ...ledgerScope(scope), actorUserId: shared.actorUserId,
+          logicalKey: "generic-initialize:" + hash(scope.conversationId), reason: "GENERIC_SANDBOX_INITIALIZE" })(tx);
+      });
+    },
     create(scope: EngineScope, expiresAt: Date) {
       scope = { ...scope };
       return storage.transaction(async tx => {
         const gate = await locked(tx, scope), now = await storage.now(tx);
-        requireState(expiresAt > now && gate.authority.state === "HUMAN_QUEUE" && !gate.conversation.agentId &&
+        requireState(gate.enabled && expiresAt > now && gate.authority.state === "HUMAN_QUEUE" && !gate.conversation.agentId &&
           !gate.conversation.aiPaused && ["OPEN", "PENDING", "BOT"].includes(gate.conversation.status), "SESSION_NOT_ELIGIBLE");
+        if (shared) requireState(!await tx.outboundOperation.findFirst({ where: { activeSlot: gate.authority.id } }), "AUTHORITY_BUSY");
         const version = await versionOf(tx, scope);
         const row = await tx.chatbotSession.create({ data: { ...scopeWhere(scope), runtimeAdapter: adapter,
-          runtimeState: canonicalChatbotValue({ wire: 1, generation: gate.authority.generation.toString(), committed: null }),
+          runtimeState: canonicalChatbotValue({ wire: 1, generation: gate.authority.generation.toString(), committed: null,
+            ...(shared ? { sharedAuthority: true } : {}) }),
           semanticRevision: 0, activeConversationId: scope.conversationId, currentStepId: version.definition.entryStepId, expiresAt } });
+        if (shared) {
+          const admitted = await authorityCore.admitSandboxChatbot({ ...ledgerScope(scope), actorUserId: shared.actorUserId,
+            expectedGeneration: gate.authority.generation, sessionId: scope.sessionId, reason: "GENERIC_ADMISSION",
+            logicalKey: "generic-admit:" + hash(scope.sessionId) })(tx);
+          await tx.chatbotSession.update({ where: { id: row.id }, data: {
+            runtimeState: canonicalChatbotValue({ wire: 1, generation: admitted.toGeneration.toString(), committed: null, sharedAuthority: true }) } });
+        }
         return { id: row.id, commercialExecutionAllowed: false as const };
       });
     },
@@ -230,7 +282,90 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
         return { sequenceId: progress.sequenceId, duplicate: false };
       });
     },
+    reserve(scope: EngineScope) {
+      requireState(shared, "SHARED_AUTHORITY_REQUIRED");
+      scope = { ...scope };
+      return storage.transaction(async tx => {
+        const gate = await locked(tx, scope), session = await sessionOf(tx, scope), now = await storage.now(tx);
+        requireState(active(session, gate, now), "SESSION_NOT_ELIGIBLE");
+        await versionOf(tx, scope);
+        const event = await pendingOf(tx, scope);
+        if (!event) return null;
+        const next = (await rowsFor(tx, scope, recordOf(event))).find(row => row.status !== "SENT");
+        if (!next || next.status !== "PREPARED" || next.authorityGeneration !== gate.authority.generation ||
+          await tx.outboundOperation.findFirst({ where: { activeSlot: gate.authority.id } })) return null;
+        const reservedAt = await storage.now(tx);
+        requireState(active(session, gate, reservedAt), "SESSION_NOT_ELIGIBLE");
+        const token = randomUUID();
+        await tx.outboundOperation.update({ where: { id: next.id }, data: { status: "RESERVED", activeSlot: gate.authority.id,
+          reservationToken: token, leaseUntil: new Date(reservedAt.getTime() + leaseMs) } });
+        return { operationId: next.id, token, commercialExecutionAllowed: false as const };
+      });
+    },
+    authorize(scope: EngineScope, operationId: string, token: string) {
+      requireState(shared, "SHARED_AUTHORITY_REQUIRED");
+      scope = { ...scope };
+      return storage.transaction(async tx => {
+        const gate = await locked(tx, scope), session = await sessionOf(tx, scope), now = await storage.now(tx);
+        requireState(active(session, gate, now), "SESSION_NOT_ELIGIBLE");
+        await versionOf(tx, scope);
+        const event = await pendingOf(tx, scope);
+        requireState(event, "COMMAND_SEQUENCE_MISSING");
+        const next = (await rowsFor(tx, scope, recordOf(event))).find(row => row.status !== "SENT");
+        const authorizedAt = await storage.now(tx);
+        requireState(next && next.id === operationId && next.status === "RESERVED" && next.activeSlot === gate.authority.id &&
+          next.reservationToken === token && next.leaseUntil && next.leaseUntil > authorizedAt && active(session, gate, authorizedAt) &&
+          next.authorityGeneration === gate.authority.generation, "COMMAND_AUTHORIZATION_DENIED");
+        await tx.outboundOperation.update({ where: { id: next.id }, data: { status: "DISPATCHING", leaseUntil: null,
+          dispatchDeadline: new Date(authorizedAt.getTime() + leaseMs), updatedAt: authorizedAt } });
+        return { operationId: next.id, command: (JSON.parse(next.payload) as { command: OrderedChatbotCommand }).command,
+          commercialExecutionAllowed: false as const };
+      });
+    },
+    finish(scope: EngineScope, capability: AuthenticatedSandboxReceipt,
+      reconciliation?: { idempotencyKey: string; executorTerminated: true }) {
+      requireState(shared, "AUTHENTICATED_DISPATCH_REQUIRED");
+      scope = { ...scope };
+      const { value: receipt, digest } = shared.receipts.read(capability);
+      return storage.transaction(async tx => {
+        const gate = await locked(tx, scope), session = await sessionOf(tx, scope), now = await storage.now(tx);
+        const row = await tx.outboundOperation.findFirst({ where: { ...ledgerScope(scope), origin, id: receipt.operationId } });
+        requireState(row, "OPERATION_NOT_FOUND");
+        const envelope = JSON.parse(row.payload) as { sessionId: string; command: OrderedChatbotCommand };
+        requireState(receipt.companyId === scope.companyId && receipt.channelId === scope.channelId &&
+          receipt.conversationId === scope.conversationId && receipt.sessionId === scope.sessionId && envelope.sessionId === scope.sessionId &&
+          receipt.logicalKey === row.logicalKey && receipt.sequenceId === envelope.command.sequenceId &&
+          receipt.payloadFingerprint === row.fingerprint && receipt.generation === row.authorityGeneration.toString(), "RECEIPT_SCOPE_MISMATCH");
+        if (row.resultFingerprint === digest) return row.status;
+        requireState(receipt.token === row.reservationToken && Date.parse(receipt.observedAt) >= row.createdAt.getTime() &&
+          Date.parse(receipt.observedAt) <= now.getTime(), "RECEIPT_BINDING_MISMATCH");
+        if (reconciliation) {
+          requireState(row.status === "UNKNOWN" && reconciliation.executorTerminated === true &&
+            typeof reconciliation.idempotencyKey === "string" && reconciliation.idempotencyKey.trim() &&
+            reconciliation.idempotencyKey.length <= 128, "RECONCILIATION_EVIDENCE_REQUIRED");
+          await tx.authorityEvent.create({ data: { ...ledgerScope(scope), authorityId: gate.authority.id,
+            actorUserId: shared.actorUserId, kind: "RECONCILE_UNKNOWN", operationId: row.id,
+            logicalKey: "generic-evidence:" + hash([scope.sessionId, reconciliation.idempotencyKey]), fingerprint: digest,
+            fromState: gate.authority.state, toState: gate.authority.state, fromGeneration: gate.authority.generation,
+            toGeneration: gate.authority.generation, fromOwnerUserId: gate.authority.ownerUserId,
+            toOwnerUserId: gate.authority.ownerUserId, reason: "AUTHENTICATED_SANDBOX_EVIDENCE" } });
+        } else requireState(row.status === "DISPATCHING" && row.dispatchDeadline && row.dispatchDeadline > now, "COMMAND_LEASE_EXPIRED");
+        await tx.outboundOperation.update({ where: { id: row.id }, data: { status: receipt.status,
+          providerMessageId: receipt.providerMessageId, resultFingerprint: digest, dispatchDeadline: null,
+          activeSlot: null, reservationToken: null, updatedAt: now } });
+        if (active(session, gate, now)) {
+          const event = await pendingOf(tx, scope);
+          if (event) {
+            const record = recordOf(event);
+            requireState(record.keys.includes(row.logicalKey), "COMMAND_SEQUENCE_MISMATCH");
+            await project(tx, scope, session, event, record, await rowsFor(tx, scope, record));
+          }
+        }
+        return receipt.status;
+      });
+    },
     claimSynthetic(scope: EngineScope) {
+      requireState(!shared, "AUTHENTICATED_DISPATCH_REQUIRED");
       scope = { ...scope };
       return storage.transaction(async tx => {
         const gate = await locked(tx, scope), session = await sessionOf(tx, scope), now = await storage.now(tx);
@@ -252,6 +387,7 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
     },
     finishSynthetic(scope: EngineScope, operationId: string, token: string, result:
       { status: "SENT"; providerMessageId: string } | { status: "FAILED" | "UNKNOWN" }) {
+      requireState(!shared, "AUTHENTICATED_DISPATCH_REQUIRED");
       scope = { ...scope };
       return storage.transaction(async tx => {
         const gate = await locked(tx, scope), session = await sessionOf(tx, scope);
@@ -284,6 +420,8 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
         const keys = events.flatMap(row => (JSON.parse(row.payload) as TurnRecord).keys);
         await tx.outboundOperation.updateMany({ where: { ...ledgerScope(scope), origin, logicalKey: { in: keys },
           status: "DISPATCHING", dispatchDeadline: { lte: now } }, data: { status: "UNKNOWN", dispatchDeadline: null } });
+        if (shared) await tx.outboundOperation.updateMany({ where: { ...ledgerScope(scope), origin, logicalKey: { in: keys },
+          status: "RESERVED", leaseUntil: { lte: now } }, data: { status: "CANCELED", activeSlot: null, reservationToken: null, leaseUntil: null } });
         if (session.status === "ACTIVE" && !active(session, gate, now)) await end(tx, scope, session, now, session.expiresAt <= now);
         const pending = await pendingOf(tx, scope);
         const record = pending ? recordOf(pending) : null;
@@ -292,6 +430,7 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
           await project(tx, scope, session, pending, record, rows);
         }
         const current = await sessionOf(tx, scope);
+        if (shared && current.status !== "ACTIVE") await release(tx, scope, current, "GENERIC_RECOVERY");
         const finalized = await tx.chatbotEvent.findMany({ where: { ...eventWhere(scope), status: "PROCESSED" },
           orderBy: { sessionRevision: "desc" }, take: 1 });
         const last = finalized.length ? recordOf(finalized[0]) : null;
@@ -308,10 +447,12 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase) {
         const session = await sessionOf(tx, scope);
         requireState(session.revision === expectedAdministrativeRevision, "REVISION_CONFLICT");
         if (session.status === "ACTIVE") await end(tx, scope, session, await storage.now(tx), false);
+        else await release(tx, scope, session, "GENERIC_CLOSED");
       });
     },
     reconcileUnknownAsFailed(scope: EngineScope, input: { operationId: string; actorUserId: string;
       evidenceReference: string; idempotencyKey: string; executorTerminated: true }) {
+      requireState(!shared, "AUTHENTICATED_DISPATCH_REQUIRED");
       scope = { ...scope };
       return storage.transaction(async tx => {
         const gate = await locked(tx, scope);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 
 const url = new URL(process.env.DATABASE_URL ?? "");
 assert.equal(url.protocol, "postgresql:");
@@ -14,11 +15,12 @@ async function main() {
   const { createCltSessionRuntime } = await import("./chatbot-clt-session-runtime");
   const { configureCltCampaign, setCltCampaignEnabled } = await import("./chatbot-clt-admin-config");
   const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
-  const { cltBlocksAiSend, requireCltHumanSend } = await import("./chatbot-clt-outbound-policy");
+  const { cltBlocksAiSend, requireCltHumanSend, CltPilotSendConflict } = await import("./chatbot-clt-outbound-policy");
   const { assignConversationToUser, maybeAutoAssignConversation } = await import("./lead-assignment");
   const { createConversationAuthorityService } = await import("./conversation-authority.service");
   const { createOutboundOperationService } = await import("./outbound-operation.service");
   const { processCampaign } = await import("./campaigns");
+  const { beginCltCampaignSend, finishCltCampaignSend } = await import("./chatbot-clt-campaign-send");
   // Match the existing provenance harness under Node 20 and tsx so the
   // webhook and lazy persistence use the same private capability issuer.
   await import("./meta-inbound-provenance");
@@ -52,7 +54,7 @@ async function main() {
   };
   after(async () => { globalThis.fetch = originalFetch; await db.$disconnect(); });
 
-  async function fixture(title: "Conferir" | "Verificar" = "Conferir", options: { disabled?: boolean; realCampaign?: boolean } = {}) {
+  async function fixture(title: "Conferir" | "Verificar" = "Conferir", options: { disabled?: boolean; realCampaign?: boolean; pendingCampaign?: boolean } = {}) {
     const company = await db.company.create({ data: { name: "Synthetic CLT company", aiMode: "OFF" } });
     const user = await db.user.create({ data: { name: "Synthetic admin", email: randomUUID() + "@invalid.test",
       companyId: company.id, passwordHash: "synthetic-password", role: "ADMIN" } });
@@ -85,11 +87,15 @@ async function main() {
       assert(recipient.providerMessageId);
     } else {
       const conversation = await db.conversation.create({ data: { contactId: contact.id, channelId: channel.id } });
-      const providerMessageId = "wamid.synthetic.source." + randomUUID();
-      await db.message.create({ data: { conversationId: conversation.id, direction: "outbound", type: "template",
-        body: "Synthetic template", providerMessageId, templateName: campaign.templateName, templateLanguage: campaign.templateLanguage } });
-      recipient = await db.campaignRecipient.update({ where: { id: recipient.id },
-        data: { conversationId: conversation.id, providerMessageId, status: "SENT", sentAt: new Date() } });
+      if (options.pendingCampaign) {
+        recipient = await db.campaignRecipient.update({ where: { id: recipient.id }, data: { conversationId: conversation.id } });
+      } else {
+        const providerMessageId = "wamid.synthetic.source." + randomUUID();
+        await db.message.create({ data: { conversationId: conversation.id, direction: "outbound", type: "template",
+          body: "Synthetic template", providerMessageId, templateName: campaign.templateName, templateLanguage: campaign.templateLanguage } });
+        recipient = await db.campaignRecipient.update({ where: { id: recipient.id },
+          data: { conversationId: conversation.id, providerMessageId, status: "SENT", sentAt: new Date() } });
+      }
     }
     const scope = { companyId: company.id, channelId: channel.id, conversationId: recipient.conversationId! };
     const dto = () => db.chatbotSession.findFirst({ where: scope });
@@ -264,6 +270,148 @@ async function main() {
     await f.start();
     await f.drain();
     assert.equal(f.sent().length, 4);
+  });
+
+  function barrier() {
+    let release!: () => void;
+    const ready = new Promise<void>(resolve => { release = resolve; });
+    return { ready, release };
+  }
+  async function waitForBarrier(promise: Promise<void>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("LOCK_TEST_BARRIER_NOT_REACHED")), 3000); })]); }
+    finally { clearTimeout(timer); }
+  }
+
+  for (const order of ["begin-first", "finish-first"] as const) {
+    test("campaign lock order " + order + " preserves one receipt/history without a circular wait", async () => {
+      const f = await fixture("Conferir", { pendingCampaign: true });
+      await db.campaign.update({ where: { id: f.campaign.id }, data: { status: "SENDING" } });
+      const input = { companyId: f.company.id, channelId: f.channel.id, campaignId: f.campaign.id,
+        recipientId: f.recipient.id, contactId: f.contact.id, destination: f.contact.phone };
+      const permit = await beginCltCampaignSend(input); assert(permit);
+      const held = barrier(), resumeBegin = barrier(), finishEntered = barrier(), resumeFinish = barrier();
+      const original = db.$transaction;
+      let intercepted = false;
+      // Delay only database work, never the simulated provider. The hook accepts
+      // both the old combined transaction and the split creation phase.
+      db.$transaction = ((callback: (tx: Prisma.TransactionClient) => Promise<unknown>, options: Parameters<typeof original>[1]) =>
+        original.call(db, tx => callback(new Proxy(tx, { get(target, property, receiver) {
+          if (property !== "$queryRaw") return Reflect.get(target, property, receiver);
+          return async (query: TemplateStringsArray | Prisma.Sql, ...values: unknown[]) => {
+            const result = await target.$queryRaw(query, ...values);
+            const sql = "sql" in query ? query.sql : Array.from(query).join("");
+            if (!intercepted && sql.includes('SELECT id FROM "Contact"')) {
+              intercepted = true; held.release(); await resumeBegin.ready;
+            }
+            return result;
+          };
+        } })), options)) as typeof db.$transaction;
+      const providerId = "wamid.synthetic.lock." + randomUUID();
+      const persist = async (tx: Prisma.TransactionClient) => {
+        finishEntered.release(); await resumeFinish.ready;
+        await tx.message.create({ data: { conversationId: f.scope.conversationId, direction: "outbound", type: "template",
+          body: "Synthetic template", providerMessageId: providerId, templateName: f.campaign.templateName,
+          templateLanguage: f.campaign.templateLanguage } });
+        const update = tx.contact.update({ where: { id: f.contact.id }, data: { lastMessage: "Synthetic template" } });
+        resumeBegin.release();
+        await update;
+        await tx.campaignRecipient.update({ where: { id: f.recipient.id }, data: { status: "SENT", sentAt: new Date(),
+          providerMessageId: providerId, conversationId: f.scope.conversationId } });
+      };
+      let begin: ReturnType<typeof beginCltCampaignSend> | undefined;
+      let finish: ReturnType<typeof finishCltCampaignSend> | undefined;
+      // Attach handlers immediately: a controlled pre-fix timeout must not create
+      // an unhandled rejection while the other transaction is completing.
+      const outcomes: Promise<PromiseSettledResult<unknown>>[] = [];
+      const track = (promise: Promise<unknown>) => outcomes.push(promise.then(
+        value => ({ status: "fulfilled" as const, value }), reason => ({ status: "rejected" as const, reason })));
+      try {
+        if (order === "begin-first") {
+          begin = beginCltCampaignSend(input); track(begin); await waitForBarrier(held.ready);
+          finish = finishCltCampaignSend(permit, providerId, persist); track(finish); await waitForBarrier(finishEntered.ready);
+        } else {
+          finish = finishCltCampaignSend(permit, providerId, persist); track(finish); await waitForBarrier(finishEntered.ready);
+          begin = beginCltCampaignSend(input); track(begin); await waitForBarrier(held.ready);
+        }
+        resumeFinish.release();
+        const results = await Promise.all(outcomes);
+        const failed = results.find(row => row.status === "rejected");
+        if (failed?.status === "rejected") throw failed.reason;
+        assert.equal(await begin, undefined);
+        await finish;
+        await finishCltCampaignSend(permit, providerId, persist); // idempotent: persist is not called again.
+        const operation = await db.outboundOperation.findUniqueOrThrow({ where: { id: permit.operationId } });
+        assert.equal(operation.status, "SENT"); assert.equal(operation.providerMessageId, providerId);
+        assert.equal(await db.message.count({ where: { conversationId: f.scope.conversationId, providerMessageId: providerId } }), 1);
+        assert.equal(await db.conversation.count({ where: { contactId: f.contact.id, channelId: f.channel.id } }), 1);
+        assert.equal((await db.campaignRecipient.findUniqueOrThrow({ where: { id: f.recipient.id } })).status, "SENT");
+        assert.equal(f.sent().length, 0); // helpers have no transport; the original real-campaign test covers sending.
+      } finally {
+        resumeBegin.release(); resumeFinish.release();
+        await Promise.all(outcomes);
+        db.$transaction = original;
+      }
+    });
+  }
+
+  for (const change of ["closure", "disable"] as const) test("campaign preparation rechecks " + change + " after creation commit", async () => {
+    const f = await fixture("Conferir", { pendingCampaign: true });
+    await db.campaign.update({ where: { id: f.campaign.id }, data: { status: "SENDING" } });
+    const committed = barrier(), resume = barrier(), original = db.$transaction;
+    let paused = false;
+    db.$transaction = ((callback: (tx: Prisma.TransactionClient) => Promise<unknown>, options: Parameters<typeof original>[1]) =>
+      original.call(db, callback, options).then(async result => {
+        if (!paused) { paused = true; committed.release(); await resume.ready; }
+        return result;
+      })) as typeof db.$transaction;
+    const starting = beginCltCampaignSend({ companyId: f.company.id, channelId: f.channel.id, campaignId: f.campaign.id,
+      recipientId: f.recipient.id, contactId: f.contact.id, destination: f.contact.phone });
+    const settled = starting.catch(() => undefined);
+    try {
+      await waitForBarrier(committed.ready);
+      if (change === "closure") {
+        const { updateConversationStatus } = await import("./conversation-status.service");
+        await updateConversationStatus(database, { ...f.scope, actorUserId: f.user.id, status: "RESOLVED" });
+      } else await f.setEnabled(false);
+      resume.release();
+      await assert.rejects(starting, error => error instanceof CltPilotSendConflict);
+      assert.equal(await db.outboundOperation.count({ where: f.scope }), 0);
+      assert.equal(f.sent().length, 0);
+      assert.equal(await db.message.count({ where: { conversationId: f.scope.conversationId } }), 0);
+    } finally { resume.release(); await settled; db.$transaction = original; }
+  });
+
+  test("signed CLT inbound arriving before campaign receipt is replayed without a second provider send", async () => {
+    const f = await fixture("Conferir", { pendingCampaign: true });
+    const entered = barrier(), release = barrier();
+    transportBarrier = async () => { entered.release(); await release.ready; };
+    const sending = processCampaign(f.campaign.id);
+    try {
+      await waitForBarrier(entered.ready);
+      const [connections] = await db.$queryRaw<Array<{ count: number }>>`SELECT count(*)::int AS count FROM pg_stat_activity
+        WHERE datname=current_database() AND state='idle in transaction' AND pid<>pg_backend_pid()`;
+      assert.equal(connections.count, 0, "the simulated provider response must not hold an open transaction");
+      const context = { id: f.sent().at(-1)!.id }, id = "wamid.synthetic.early." + randomUUID();
+      const inbound = { id, context, timestamp: String(Math.floor(Date.now() / 1000)) };
+      // No history/receipt exists while the simulated Meta response is pending.
+      await f.start(inbound, 503);
+      assert.equal(await f.dto(), null);
+      release.release(); await sending;
+      transportBarrier = undefined;
+      await f.start(inbound);
+      await f.start(inbound);
+      assert.equal(f.sent().length, 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.scope.conversationId, providerMessageId: context.id } }), 1);
+      assert.equal(await db.chatbotSession.count({ where: f.scope }), 1);
+      assert.equal((await f.owner())?.state, "CHATBOT");
+    } finally {
+      release.release(); transportBarrier = undefined; await sending;
+      // drain() is intentionally global: do not leave this fixture's pending
+      // CLT_START for a later test's worker to consume.
+      const { updateConversationStatus } = await import("./conversation-status.service");
+      await updateConversationStatus(database, { ...f.scope, actorUserId: f.user.id, status: "RESOLVED" });
+    }
   });
 
   for (const [optionId, title] of [["clt_priority_amount", "Maior valor"], ["clt_priority_installment", "Menor parcela"],

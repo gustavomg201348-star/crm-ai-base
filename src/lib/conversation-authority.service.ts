@@ -3,6 +3,7 @@ import {
   requireGeneration, requireReference, type AuthorityScope, type AuthorityState
 } from "./conversation-authority-contract";
 import { authorityStorage, type AuthorityDatabase, type AuthorityTx } from "./conversation-authority-storage";
+import { lockCltCompanyGate } from "./chatbot-clt-company-control";
 
 export type AuthorityCommand = AuthorityScope & { actorUserId: string; logicalKey: string; reason: string };
 type Command = AuthorityCommand;
@@ -26,7 +27,7 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
     if (event) requireAuthority(event.fingerprint === fingerprint && event.conversationId === input.conversationId, "IDEMPOTENCY_CONFLICT");
     return event;
   }
-  function initialize(input: Command & { state: AuthorityState; ownerUserId?: string | null }, administrative = true) {
+  function initialize(input: Command & { state: AuthorityState; ownerUserId?: string | null }, administrative = true, sandbox = false) {
       input = { ...input };
       const cmd = command(input); requireAuthorityState(input.state);
       requireAuthority(input.state !== "AI", "EXPLICIT_AI_TRANSITION_REQUIRED");
@@ -35,11 +36,12 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
       if (ownerUserId !== null) requireReference(ownerUserId);
       const fingerprint = authorityFingerprint({ ...cmd, kind: "INITIALIZE", state: input.state, ownerUserId });
       return async (tx: AuthorityTx) => {
-        await storage.actor(tx, cmd.companyId, cmd.actorUserId, administrative);
+        const actor = await storage.actor(tx, cmd.companyId, cmd.actorUserId, administrative);
+        if (sandbox) requireAuthority(actor.role === "ADMIN" && input.state === "HUMAN_QUEUE", "FORBIDDEN");
         const existing = await replay(tx, cmd, fingerprint); if (existing) return existing;
         const conversation = await tx.conversation.findFirst({ where: {
           id: cmd.conversationId, channelId: cmd.channelId, contact: { companyId: cmd.companyId, archivedAt: null },
-          channelRef: { companyId: cmd.companyId, provider: "meta", type: "whatsapp" }
+          channelRef: { companyId: cmd.companyId, provider: sandbox ? "sandbox" : "meta", type: "whatsapp" }
         } });
         requireAuthority(conversation, "INVALID_CONVERSATION_SCOPE");
         if (ownerUserId) await storage.actor(tx, cmd.companyId, ownerUserId);
@@ -51,15 +53,32 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
           toState: row.state, fromGeneration: BigInt("0"), toGeneration: BigInt("0"), toOwnerUserId: ownerUserId } });
       };
     }
-  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot = false, statusIntent = false) {
+  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot: boolean | string = false, statusIntent = false) {
     input = { ...input };
     const cmd = command(input); requireGeneration(input.expectedGeneration); if (!admitChatbot) requireAuthorityState(input.state);
     const ownerUserId = input.ownerUserId ?? null;
     requireAuthority((input.state === "HUMAN") === (ownerUserId !== null), "INVALID_OWNER");
     if (ownerUserId !== null) requireReference(ownerUserId);
     if (humanIntentFingerprint !== undefined) requireAuthority(/^[0-9a-f]{64}$/.test(humanIntentFingerprint), "INVALID_PAYLOAD");
-    const fingerprint = humanIntentFingerprint ?? authorityFingerprint({ ...cmd, kind: "TRANSITION", expectedGeneration: input.expectedGeneration.toString(), state: input.state, ownerUserId });
+    const fingerprint = humanIntentFingerprint ?? authorityFingerprint({ ...cmd, kind: "TRANSITION", expectedGeneration: input.expectedGeneration.toString(), state: input.state, ownerUserId,
+      ...(typeof admitChatbot === "string" ? { sessionId: admitChatbot } : {}) });
     return async (tx: AuthorityTx) => {
+      // Generic finalization and direct human takeover use the same conversation -> authority order.
+      if (database.provider === "postgresql" && typeof admitChatbot !== "string") {
+        await tx.$queryRaw`SELECT c.id FROM "Conversation" c WHERE c.id=${cmd.conversationId} AND c."channelId"=${cmd.channelId}
+          AND EXISTS (SELECT 1 FROM "ChatbotSession" s WHERE s."conversationId"=c.id AND s."companyId"=${cmd.companyId}
+            AND s."channelId"=${cmd.channelId} AND s."runtimeAdapter"='GENERIC_ISOLATED_V1') FOR UPDATE OF c`;
+      }
+      if (typeof admitChatbot === "string") {
+        requireAuthority(await lockCltCompanyGate(tx, database.provider, cmd.companyId), "CHATBOT_DISABLED");
+        if (database.provider === "postgresql") {
+          await tx.$queryRaw`SELECT id FROM "Channel" WHERE id=${cmd.channelId} AND "companyId"=${cmd.companyId} AND provider='sandbox' FOR SHARE`;
+          await tx.$queryRaw`SELECT id FROM "Conversation" WHERE id=${cmd.conversationId} AND "channelId"=${cmd.channelId} FOR UPDATE`;
+        }
+        requireAuthority(await tx.conversation.findFirst({ where: { id: cmd.conversationId, channelId: cmd.channelId,
+          contact: { companyId: cmd.companyId, archivedAt: null }, channelRef: { companyId: cmd.companyId, provider: "sandbox" },
+          status: { in: ["OPEN", "PENDING", "BOT"] }, agentId: null, aiPaused: false } }), "AUTHORITY_DENIED");
+      }
       const row = await storage.lock(tx, cmd);
       const actor = await storage.actor(tx, cmd.companyId, cmd.actorUserId);
       const existing = await replay(tx, cmd, fingerprint); if (existing) return existing;
@@ -73,7 +92,17 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
           (input.state === "HUMAN_QUEUE" && conversation.agentId === null ||
             input.state === "HUMAN" && ownerUserId === conversation.agentId), "INVALID_TRANSITION");
       }
-      if (admitChatbot) {
+      if (typeof admitChatbot === "string") {
+        const now = await storage.now(tx);
+        requireAuthority(actor.role === "ADMIN" && row.state === "HUMAN_QUEUE" && row.ownerUserId === null &&
+          !await tx.outboundOperation.findFirst({ where: { activeSlot: row.id }, select: { id: true } }) &&
+          await tx.chatbotSession.findFirst({ where: { id: admitChatbot, ...authorityScope(cmd), contactId: row.contactId,
+            activeConversationId: cmd.conversationId, runtimeAdapter: "GENERIC_ISOLATED_V1", runtimeActorId: null,
+            campaignId: null, campaignRecipientId: null, semanticRevision: { gte: 0, lte: 100 }, status: "ACTIVE", expiresAt: { gt: now },
+            channel: { companyId: cmd.companyId, provider: "sandbox" },
+            version: { companyId: cmd.companyId, status: "PUBLISHED", publishedAt: { not: null } }
+          }, select: { id: true } }), "AUTHORITY_DENIED");
+      } else if (admitChatbot) {
         requireAuthority(administrative && row.state === "HUMAN_QUEUE" && row.ownerUserId === null &&
           await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
             status: "ACTIVE", runtimeActorId: actor.id, campaignId: { not: null } }, select: { id: true } }), "AUTHORITY_DENIED");
@@ -102,14 +131,19 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
         await tx.outboundOperation.updateMany({ where: { authorityId: row.id, status: { in: ["PREPARED", "RESERVED"] } },
           data: { status: "CANCELED", activeSlot: null, reservationToken: null, leaseUntil: null } });
         if (row.state === "CHATBOT") {
-          const session = await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId, runtimeActorId: { not: null } } });
+          const session = await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
+            OR: [{ runtimeActorId: { not: null } }, { runtimeAdapter: "GENERIC_ISOLATED_V1" }] } });
           if (session) {
             await tx.chatbotSession.update({ where: { id: session.id }, data: { status: "CLOSED", authority: "HUMAN",
               closureReason: input.state === "HUMAN" || input.reason === "CLT_HANDOFF" ? "HUMAN_HANDOFF" : "CANCELED",
               activeConversationId: null, endedAt: await storage.now(tx), revision: { increment: 1 } } });
             await tx.chatbotEvent.updateMany({ where: { sessionId: session.id, status: { in: ["PENDING", "ERROR", "PROCESSING"] } },
               data: { status: "DEAD", errorCode: "SESSION_CLOSED", leaseToken: null, leaseUntil: null } });
-            await tx.conversation.updateMany({ where: { id: cmd.conversationId, status: "BOT" }, data: { status: "PENDING", aiPaused: true } });
+            if (session.runtimeAdapter === "GENERIC_ISOLATED_V1") {
+              await tx.conversation.updateMany({ where: { id: cmd.conversationId }, data: { aiPaused: true } });
+            } else {
+              await tx.conversation.updateMany({ where: { id: cmd.conversationId, status: "BOT" }, data: { status: "PENDING", aiPaused: true } });
+            }
           }
         }
       }
@@ -120,6 +154,7 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
   }
   return {
     initialize: (input: Command & { state: AuthorityState; ownerUserId?: string | null }) => initialize(input),
+    initializeSandboxQueue: (input: Command) => initialize({ ...input, state: "HUMAN_QUEUE", ownerUserId: null }, true, true),
     // Narrow internal exception: an agent can adopt only an open queue or their
     // own legacy assignment, as part of CLAIM_SELF. No caller-selected state.
     adoptSelfClaim(input: Command) {
@@ -143,6 +178,11 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
     changeConversationStatus: (input: Transition) => transition(input, undefined, false, true),
     admitVerifiedChatbot(input: Command & { expectedGeneration: bigint }) {
       return transition({ ...input, state: "CHATBOT", ownerUserId: null }, undefined, true);
+    },
+    // Internal sandbox exception; never exposed by the public service or an HTTP route.
+    admitSandboxChatbot(input: Command & { expectedGeneration: bigint; sessionId: string }) {
+      requireReference(input.sessionId);
+      return transition({ ...input, state: "CHATBOT", ownerUserId: null }, undefined, input.sessionId);
     },
   };
 }
