@@ -137,6 +137,109 @@ trigger bindings together. This delivery performs no production migration.
 
 ## Validation and remaining boundaries
 
+### CLT lock-order correction after the first remote CI
+
+Run `47396301361` passed Verify and the new sandbox PostgreSQL authority suite,
+but the real-campaign CLT test failed with SQLSTATE 55P03 in
+`campaigns.ts` (Contact history update). This run is retained as failed evidence,
+not rerun or treated as approval.
+
+The conflicting transactions were:
+
+| Path | Blocking row order before correction |
+| --- | --- |
+| beginCltCampaignSend | Contact FOR UPDATE -> Conversation FOR UPDATE -> Authority -> OutboundOperation |
+| finishCltCampaignSend / outbound.finish(persist) | Conversation FOR UPDATE -> Authority -> OutboundOperation -> Message/history -> Contact UPDATE -> recipient |
+
+The second preparation could hold Contact while waiting for the conversation
+already held by the first send's finalizer. The finalizer then needed that same
+Contact for lastMessage: a circular wait. Both arrival orders reproduced 55P03
+using the actual begin/finish services and a real PostgreSQL database. The
+preparation file was byte-identical to the pre-PR base `a1b21da` (Git blob
+`661ac4ad6acd1fc7d4fb4f167e3281f8ab98532c`); this is not a claim of rerunning the
+entire old application's CI.
+
+The production correction splits the short database preparation into two phases:
+
+1. Contact FOR UPDATE -> validate candidate -> locate/create conversation -> COMMIT.
+   This phase never locks an existing Conversation or Authority row.
+2. Conversation FOR UPDATE -> revalidate open state, company/channel/contact,
+   binding, actor, destination and PENDING recipient -> Authority -> operation -> COMMIT.
+
+Finalization keeps Conversation -> Authority -> operation -> history/Contact ->
+recipient. When phase 2 waits for Conversation, it no longer holds Contact, so
+the finalizer can complete. The strong Contact lock is deliberately retained in
+the creation phase to preserve existing serialization with inbound contact
+updates. An intermediate advisory-lock alternative was discarded because it
+would coordinate campaign preparations but not those other creation paths.
+All role, generation, token and dispatch revalidations remain intact.
+
+Foreign-key checks remain important: Conversation/Authority/Session inserts can
+take key-share locks on their referenced Contact/Conversation. A non-key Contact
+history update (lastMessage/updatedAt) is compatible with Contact key-share,
+unlike the removed FOR UPDATE. The inbound Contact update commits before its
+atomic message/runtime transaction; CLT admission then uses Conversation, the
+company/binding gates, Authority and Session. Session FK checks do not reintroduce
+the removed exclusive Contact lock. Closure keeps its conversation-first order,
+canceling only future work; DISPATCHING/UNKNOWN stay protected. See the official
+[PostgreSQL row lock semantics](https://www.postgresql.org/docs/18/explicit-locking.html).
+
+The permanent regressions extend the existing CLT CI suite, without changing
+its previous assertions. Controlled database-only barriers exercise both arrival
+orders, preserve one receipt/history and verify idempotent completion. A signed
+inbound arriving while the simulated provider response is pending returns the
+existing transient response, then an identical inbound replay succeeds after
+receipt persistence without a second provider call. pg_stat_activity confirms
+no idle transaction is held while waiting for that simulated provider response.
+Only diagnostic before/after runs use name filtering; complete validation runs
+execute every CLT scenario without skips. No lock/statement/transaction timeout,
+retry budget, commercial eligibility or provider call is changed.
+
+Post-creation-commit barriers also close the conversation or disable the binding
+before phase 2. Both cases must reject without creating an operation, history or
+provider call. The existing CI CLT step executes all these tests automatically.
+
+One exploratory local batch ran several regression groups concurrently: CLT
+finished 22/23 with P2034 during reservation; authority/closure finished 107/110
+TAP checks (two leaf lock-timeout errors plus their failed parent). Manual delivery
+45/45, generic authority 21/21, generic persistence 6/6 and campaign/inbound units
+131/131 passed. These failures are retained, not converted to passes. The new
+circular-wait regressions passed in that batch. Subsequent comparison uses the
+CI's sequential suite order without changing limits or assertions; timing/load
+alone is not asserted as a proven root cause of those additional failures.
+
+The Windows comparison itself was mixed: one sequential CLT run passed 23/23;
+the next stopped at 22/23 with 55P03 in a chatbot reservation authority lock,
+not the original Contact history update. No further Windows reruns were used to
+claim stability. Linux validation uses Node 20.20.2, Prisma 5.22 and PostgreSQL
+18.6, a fresh disposable CLT database for EACH repetition, and identical limits.
+The original helper reproduced both controlled 55P03 failures on Linux too.
+The corrected helper then passed three complete runs: 23/23, 23/23 and 23/23,
+zero skips. The new inbound fixture explicitly closes its pending CLT_START so
+a later test's intentionally global drain cannot consume that fixture's work.
+This comparison does not prove that every Windows failure was environmental.
+
+Residual limits: ordinary hot-key contention can still reach the existing lock
+budget; Serializable pre-effect retries remain bounded. Phase 2 can reject a
+candidate changed after the creation commit; no permit is issued and no provider
+call occurs. As with a later reservation/authorization failure, a newly prepared
+empty conversation can remain without a send. Mixed deployments with old
+preparation code can retain the old lock pattern until
+old requests/processes drain. No deployment or production change is performed.
+
+Follow-up Linux validation (same local files, SHA-256 checked against the runner):
+
+- CLT: 3 x 23/23 on fresh PostgreSQL databases; both controlled lock orders,
+  early signed inbound, post-creation closure/disable and all 18 original cases.
+- PostgreSQL CI order: authority 36/36, human 24/24, closure 11/11, AI 39/39.
+- Generic authority 21/21, previous generic persistence 6/6, manual delivery
+  45/45 and campaign/inbound/provenance units 131/131.
+- SQLite: authority/human 51/51, generic persistence 1/1 and generic authority 21/21.
+- Verify (SQLite Prisma validate, typecheck, strict lint), production build and
+  PostgreSQL Prisma validate passed. Full remote CI remains required before acceptance.
+
+### Initial 06D package (b327a0d)
+
 Local Node 20.20.2 / Prisma 5.22 / PostgreSQL 18 validation:
 
 - 21 sandbox-authority scenarios on PostgreSQL and the same 21 on SQLite.

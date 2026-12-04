@@ -32,21 +32,35 @@ export async function beginCltCampaignSend(input: { companyId: string; channelId
   }
   if (enrolled.length !== 1 || enrolled[0].id !== recipientId) throw new CltPilotSendConflict();
 
-  const operation = await storage.transaction(async tx => {
-    if (database.provider === "postgresql") {
-      await tx.$queryRaw`SELECT id FROM "Contact" WHERE id = ${contactId} AND "companyId" = ${companyId} FOR UPDATE`;
-    }
+  async function candidate(tx: AuthorityTx) {
     const binding = await tx.cltChatbotCampaignBinding.findFirst({ where: { companyId, channelId, campaignId, enabled: true } });
     if (!binding?.activatedByUserId) throw new CltPilotSendConflict();
     const contact = await tx.contact.findFirst({ where: { companyId, id: contactId, archivedAt: null } });
     if (!contact || normalizeContactPhone(contact.phone) !== destination) throw new CltPilotSendConflict();
     const recipient = await tx.campaignRecipient.findFirst({ where: { id: recipientId, campaignId, contactId, status: "PENDING" } });
-    if (!recipient) return null;
-    const conversation = await findOrCreateConversationForChannel({ db: tx, companyId, channelId, contactId, agentId: null });
+    return recipient ? { actorUserId: binding.activatedByUserId } : null;
+  }
+
+  // Preserve Contact serialization for conversation creation, but release it
+  // before waiting for an existing Conversation/Authority owned by a finalizer.
+  const selected = await storage.transaction(async tx => {
+    if (database.provider === "postgresql") {
+      await tx.$queryRaw`SELECT id FROM "Contact" WHERE id = ${contactId} AND "companyId" = ${companyId} FOR UPDATE`;
+    }
+    if (!await candidate(tx)) return null;
+    return findOrCreateConversationForChannel({ db: tx, companyId, channelId, contactId, agentId: null });
+  });
+  if (!selected) return undefined;
+
+  const operation = await storage.transaction(async tx => {
+    const conversation = await storage.lockConversation(tx, companyId, selected.id);
+    if (conversation.channelId !== channelId || conversation.contactId !== contactId ||
+        !["OPEN", "PENDING", "BOT"].includes(conversation.status)) throw new CltPilotSendConflict();
+    const currentCandidate = await candidate(tx);
+    if (!currentCandidate) return null;
     const scope = { companyId, channelId, conversationId: conversation.id };
-    await storage.lockConversation(tx, companyId, conversation.id);
     let current = await tx.conversationAuthority.findFirst({ where: scope });
-    const actorUserId = binding.activatedByUserId;
+    const actorUserId = currentCandidate.actorUserId;
     const logicalKey = "clt:campaign:" + recipientId;
     if (!current) {
       await authority.initialize({ ...scope, actorUserId, logicalKey: logicalKey + ":queue", reason: "CLT_CAMPAIGN_SEND",
