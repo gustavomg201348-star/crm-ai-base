@@ -20,6 +20,16 @@ export async function setCltCompanyEnabled(database: AuthorityDatabase, input: {
     const company = await tx.company.update({ where: { id: companyId }, data: { cltChatbotEnabled: enabled }, select: { cltChatbotEnabled: true } });
     // Re-enabling never reactivates old campaigns; each needs explicit activation.
     if (!enabled) await tx.cltChatbotCampaignBinding.updateMany({ where: { companyId, enabled: true }, data: { enabled: false } });
+    if (!enabled) {
+      const sessions = await tx.chatbotSession.findMany({ where: { companyId, runtimeAdapter: "GENERIC_ISOLATED_V1", status: "ACTIVE" }, select: { id: true } });
+      await tx.chatbotSession.updateMany({ where: { companyId, id: { in: sessions.map(row => row.id) }, status: "ACTIVE" },
+        data: { status: "CLOSED", activeConversationId: null, endedAt: await authorityStorage(database).now(tx),
+          closureReason: "CANCELED", revision: { increment: 1 } } });
+      await tx.chatbotEvent.updateMany({ where: { companyId, sessionId: { in: sessions.map(row => row.id) },
+        status: { in: ["PENDING", "PROCESSING", "ERROR"] } }, data: { status: "DEAD", errorCode: "CHATBOT_DISABLED", leaseToken: null, leaseUntil: null } });
+      await tx.outboundOperation.updateMany({ where: { companyId, origin: "CHATBOT_GENERIC", status: { in: ["PREPARED", "RESERVED"] } },
+        data: { status: "CANCELED", activeSlot: null, reservationToken: null, leaseUntil: null } });
+    }
     return { enabled: company.cltChatbotEnabled };
   });
 }
