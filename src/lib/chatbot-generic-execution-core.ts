@@ -31,7 +31,7 @@ export type Finalization =
 
 type Continuation = { kind: "NEW" } | { kind: "LEGACY_COMMITTED"; state: EngineState } |
   { kind: "TURN"; turn: IsolatedChatbotTurn };
-type TurnInput = {
+export type TurnInput = {
   scope: EngineScope;
   version: ImmutableChatbotVersion;
   from: Continuation;
@@ -85,7 +85,7 @@ export type IsolatedChatbotTurn = {
 };
 
 // Detached orchestration. No transport, persistence, worker or shared authority is available here.
-function prepare(input: TurnInput): IsolatedChatbotTurn {
+function prepare(input: TurnInput, stage?: (pending: EngineState) => void): IsolatedChatbotTurn {
   const { scope, from, inbound, expectedRevision } = input;
   const version = pinnedVersion(input.version);
   const previous = from.kind === "TURN" ? from.turn.inspect().committed : null;
@@ -116,6 +116,7 @@ function prepare(input: TurnInput): IsolatedChatbotTurn {
     lastRequired: position === plan.commands.length - 1
   }));
   const delivery = inbound.kind === "META_REPLY" ? inbound.delivery : previousDelivery;
+  stage?.(structuredClone(plan.state));
   return createTurn(plan, sequenceId, commands, [], structuredClone(delivery));
 }
 

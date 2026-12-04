@@ -20,7 +20,7 @@ const VERIFIED = "META_WEBHOOK_HMAC_SHA256_VERIFIED";
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const startKind = "CLT_START";
 const triggerOptions = ["CONFERIR", "VERIFICAR"];
-const runtimeSession = { status: "ACTIVE", runtimeActorId: { not: null } } as const;
+const runtimeSession = { runtimeAdapter: null, status: "ACTIVE", runtimeActorId: { not: null } } as const;
 const scopeOf = ({ companyId, channelId, conversationId }: AuthorityScope) => ({ companyId, channelId, conversationId });
 const second = (date: Date) => Math.floor(date.getTime() / 1000);
 
@@ -100,7 +100,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
       if (!actor || await tx.chatbotSession.findFirst({ where: { companyId: scope.companyId, channelId: scope.channelId,
         contactId: snapshot.contactId, OR: [
         { activeConversationId: { not: null } },
-        { campaignId: binding.campaignId, campaignRecipientId: recipient.id, runtimeActorId: { not: null } }
+        { campaignId: binding.campaignId, campaignRecipientId: recipient.id, runtimeAdapter: null, runtimeActorId: { not: null } }
       ] }, select: { id: true } })) return true;
 
       const current = await tx.conversationAuthority.findFirst({ where: scope });
@@ -222,6 +222,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
   }
 
   async function dispatch(operation: OutboundOperation) {
+    if (operation.origin !== "CHATBOT") return;
     const scope = scopeOf(operation);
     const input = { ...scope, operationId: operation.id, expectedGeneration: operation.authorityGeneration };
     if (operation.status === "DISPATCHING") {

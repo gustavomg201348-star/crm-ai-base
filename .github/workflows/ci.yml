@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches:
       - main
@@ -237,6 +238,15 @@ jobs:
           npx --yes tsx@4.20.6 --test src/lib/conversation-authority.test.ts
           npx --yes tsx@4.20.6 --test src/lib/human-conversation-authority.test.ts
           npx --yes tsx@4.20.6 --test src/lib/authority-text-shadow.integration.test.ts
+        env:
+          TMPDIR: ${{ runner.temp }}
+
+      - name: Validate isolated generic chatbot on disposable SQLite
+        shell: bash
+        run: |
+          export DATABASE_URL="file:${RUNNER_TEMP}/qevora-generic-chatbot-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.db"
+          npx prisma db push --schema prisma/schema.prisma --skip-generate
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-generic-sqlite.integration.ts
         env:
           TMPDIR: ${{ runner.temp }}
 
@@ -499,6 +509,19 @@ jobs:
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_SERVICE_POSTGRES_TEST: "1"
           OPENCREDIT_CREATE_CLIENT_RECONCILIATION_POSTGRES_TEST: "1"
+
+      - name: Create isolated generic chatbot database
+        run: echo 'CREATE DATABASE qevora_generic_chatbot_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+
+      - name: Apply migrations to the generic chatbot database
+        run: npm run prisma:migrate:prod
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_generic_chatbot_test?schema=public
+
+      - name: Validate generic chatbot persistence, recovery and isolation
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-generic-session-postgres.integration.ts
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_generic_chatbot_test?schema=public
 
       - name: Create dedicated disposable chatbot database
         run: echo 'CREATE DATABASE qevora_chatbot_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma

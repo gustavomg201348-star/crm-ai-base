@@ -19,7 +19,7 @@ export function createOutboundOperationService(database: AuthorityDatabase) {
     return { ...scope, id: input.operationId };
   }
   async function operation(tx: AuthorityTx, input: OperationInput) {
-    const row = await tx.outboundOperation.findFirst({ where: selection(input) });
+    const row = await tx.outboundOperation.findFirst({ where: { ...selection(input), origin: { not: "CHATBOT_GENERIC" } } });
     requireAuthority(row, "OPERATION_NOT_FOUND");
     return row;
   }
@@ -44,7 +44,7 @@ export function createOutboundOperationService(database: AuthorityDatabase) {
     } else if (origin === "CHATBOT") {
       requireAuthority(authority.state === "CHATBOT" && actorUserId === null && !conversation.agentId &&
         await tx.chatbotSession.findFirst({ where: { companyId: authority.companyId, channelId: authority.channelId,
-          activeConversationId: authority.conversationId, status: "ACTIVE", runtimeActorId: { not: null } }, select: { id: true } }), "AUTHORITY_DENIED");
+          activeConversationId: authority.conversationId, status: "ACTIVE", runtimeAdapter: null, runtimeActorId: { not: null } }, select: { id: true } }), "AUTHORITY_DENIED");
     } else if (origin === "CAMPAIGN") {
       requireAuthority(authority.state !== "CHATBOT", "AUTHORITY_DENIED");
       requireReference(actorUserId);

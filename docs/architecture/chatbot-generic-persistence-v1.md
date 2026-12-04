@@ -1,0 +1,15 @@
+# Persistência isolada do chatbot genérico
+
+Base `6bc450e8143c566bed5d24cef64f5369c72e6688`. CI pós-merge #47232257078 aprovado.
+
+A migration preserva sessões anteriores com `runtimeAdapter` e `semanticRevision` nulos. Os registros novos mantêm escopo e versão imutáveis. Somente o canal sandbox aceita identificação genérica ou origem CHATBOT_GENERIC. O runtimeActorId e a campanha permanecem nulos nessas sessões, e o consumidor CLT também filtra explicitamente pelo adaptador legado. O serviço comercial de operações exclui operações genéricas até nas rotinas de recuperação e reconciliação.
+
+O armazenamento serializa pela conversa e autoridade no PostgreSQL, na mesma ordem do fechamento administrativo. O evento contém a entrada, o estado pendente, a identidade da sequência e as chaves de comando do planner. Cada operação contém ordem e dependência, enquanto seu recibo é a fonte de confirmação. A mesma transação de registro da última confirmação publica a revisão semântica e o prompt ou a intenção de finalização. O contador administrativo continua separado. O checkpoint fixa a geração da autoridade: uma tomada e liberação humana não reautoriza uma sessão antiga. A recuperação reconstrói o turno pelo planner e recusa divergências.
+
+A interface sintética usa o slot de OutboundOperation para garantir exclusividade. O vencimento de uma tentativa em andamento preserva UNKNOWN, e FAILED bloqueia todos os comandos seguintes. A reconciliação explícita desta etapa só confirma FAILED, com ator administrativo, referência de evidência e chave idempotente registrada em AuthorityEvent. Confirmar SENT após UNKNOWN precisará de prova externa vinculada à operação. Correlacionar um INPUT sem citação exige o identificador e horário do prompt consolidado, além de escopo e integridade do evento Meta.
+
+HANDOFF e END materializam a intenção no evento concluído. O estado terminal impede novos turnos, e a recuperação devolve a mesma intenção durável. A aplicação real deverá usar a identidade da sequência como chave idempotente e validar novamente a autoridade na 06D. Caso um fechamento administrativo vença, o recibo sintético tardio pode ser retido no ledger sem confirmar a revisão pendente.
+
+PostgreSQL usa a cadeia normal de migrations. O schema SQLite recebe os mesmos campos. Para um SQLite descartável, aplique primeiro o schema com Prisma e depois `prisma/sqlite/chatbot-generic-guards.sql`, dividido por `-- statement`, como os guards locais existentes. Nenhuma tabela de despacho adicional é criada.
+
+O rollback de aplicativo mantém os campos, constraints e registros. O código anterior ignora a nova origem e os novos registros de sessão sem runtimeActorId. Remover as extensões do schema exigiria decisão separada de retenção dos registros. A prova de envio desta etapa é sintética e a integração permanece sem worker, webhook, APIs públicas ou transporte. A 06D dependerá de evidência autenticada de envio, reconciliação SENT auditável, autorização operacional e projeção idempotente na autoridade compartilhada.
