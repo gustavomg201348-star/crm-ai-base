@@ -32,3 +32,20 @@ BEGIN SELECT RAISE(ABORT,'OUTBOUND_INTENT_IMMUTABLE'); END;
 CREATE TRIGGER IF NOT EXISTS generic_version_update_guard BEFORE UPDATE ON "ChatbotFlowVersion"
 WHEN EXISTS (SELECT 1 FROM "ChatbotSession" s WHERE s."flowVersionId"=OLD.id AND s."runtimeAdapter"='GENERIC_ISOLATED_V1')
 BEGIN SELECT RAISE(ABORT,'GENERIC_VERSION_IMMUTABLE'); END;
+
+-- statement
+CREATE TRIGGER IF NOT EXISTS generic_outbound_status_guard BEFORE UPDATE ON "OutboundOperation"
+WHEN OLD.origin='CHATBOT_GENERIC' AND (
+ OLD.status IN ('SENT','FAILED','CANCELED')
+ OR (NEW.status IS NOT OLD.status AND NOT (
+   (OLD.status='PREPARED' AND NEW.status IN ('RESERVED','CANCELED'))
+   OR (OLD.status='RESERVED' AND NEW.status IN ('PREPARED','DISPATCHING','CANCELED'))
+   OR (OLD.status='DISPATCHING' AND NEW.status IN ('SENT','FAILED','UNKNOWN'))
+   OR (OLD.status='UNKNOWN' AND NEW.status='FAILED' AND EXISTS (
+     SELECT 1 FROM "AuthorityEvent" e WHERE e."operationId"=OLD.id AND e.kind='RECONCILE_UNKNOWN'
+       AND e."authorityId"=OLD."authorityId" AND e."companyId"=OLD."companyId"
+       AND e."channelId"=OLD."channelId" AND e."conversationId"=OLD."conversationId"
+   ))
+ ))
+)
+BEGIN SELECT RAISE(ABORT,'GENERIC_OUTBOUND_INVALID_TRANSITION'); END;

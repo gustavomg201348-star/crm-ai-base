@@ -43,6 +43,7 @@ test("SQLite stores isolated receipts and retains legacy columns and binding gua
   const claim = await store.claimSynthetic(scope);
   assert(claim);
   await store.finishSynthetic(scope, claim.operationId, claim.token, { status: "SENT", providerMessageId: "synthetic:sqlite" });
+  await assert.rejects(db.outboundOperation.update({ where: { id: claim.operationId }, data: { status: "FAILED" } }));
   const recovered = await createIsolatedChatbotSessionStore({ db, provider: "sqlite" }).recover(scope);
   assert.equal(recovered.status, "CLOSED");
   assert.equal(recovered.semanticRevision, 1);
