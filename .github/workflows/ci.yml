@@ -531,6 +531,7 @@ jobs:
         run: |
           npm run prisma:migrate:prod
           node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-generic-authority.integration.ts
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-controlled-sandbox.integration.ts
         env:
           DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_generic_authority_test?schema=public
 
