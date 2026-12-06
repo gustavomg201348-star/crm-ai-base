@@ -319,7 +319,8 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase,
         await tx.outboundOperation.update({ where: { id: next.id }, data: { status: "DISPATCHING", leaseUntil: null,
           dispatchDeadline: new Date(authorizedAt.getTime() + leaseMs), updatedAt: authorizedAt } });
         return { operationId: next.id, command: (JSON.parse(next.payload) as { command: OrderedChatbotCommand }).command,
-          commercialExecutionAllowed: false as const };
+          token, payloadFingerprint: next.fingerprint, generation: next.authorityGeneration.toString(),
+          authorizedAt: authorizedAt.toISOString(), commercialExecutionAllowed: false as const };
       });
     },
     finish(scope: EngineScope, capability: AuthenticatedSandboxReceipt,
