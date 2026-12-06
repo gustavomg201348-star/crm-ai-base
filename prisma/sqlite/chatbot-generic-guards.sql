@@ -41,11 +41,53 @@ WHEN OLD.origin='CHATBOT_GENERIC' AND (
    (OLD.status='PREPARED' AND NEW.status IN ('RESERVED','CANCELED'))
    OR (OLD.status='RESERVED' AND NEW.status IN ('PREPARED','DISPATCHING','CANCELED'))
    OR (OLD.status='DISPATCHING' AND NEW.status IN ('SENT','FAILED','UNKNOWN'))
-   OR (OLD.status='UNKNOWN' AND NEW.status='FAILED' AND EXISTS (
+   OR (OLD.status='UNKNOWN' AND NEW.status IN ('SENT','FAILED') AND EXISTS (
      SELECT 1 FROM "AuthorityEvent" e WHERE e."operationId"=OLD.id AND e.kind='RECONCILE_UNKNOWN'
        AND e."authorityId"=OLD."authorityId" AND e."companyId"=OLD."companyId"
        AND e."channelId"=OLD."channelId" AND e."conversationId"=OLD."conversationId"
+       AND e.fingerprint=NEW."resultFingerprint"
    ))
  ))
 )
 BEGIN SELECT RAISE(ABORT,'GENERIC_OUTBOUND_INVALID_TRANSITION'); END;
+-- statement
+CREATE TRIGGER IF NOT EXISTS generic_channel_provider_guard BEFORE UPDATE OF provider ON "Channel"
+WHEN NEW.provider IS NOT OLD.provider AND (
+ EXISTS (SELECT 1 FROM "ChatbotSession" WHERE "channelId"=OLD.id AND "runtimeAdapter"='GENERIC_ISOLATED_V1') OR
+ EXISTS (SELECT 1 FROM "OutboundOperation" WHERE "channelId"=OLD.id AND origin='CHATBOT_GENERIC'))
+BEGIN SELECT RAISE(ABORT,'GENERIC_CHANNEL_PROVIDER_IMMUTABLE'); END;
+-- statement
+CREATE TRIGGER IF NOT EXISTS generic_authority_admission_guard BEFORE UPDATE ON "ConversationAuthority"
+WHEN NEW.state='CHATBOT' AND NOT EXISTS (
+ SELECT 1 FROM "ChatbotSession" s WHERE s."companyId"=NEW."companyId" AND s."channelId"=NEW."channelId"
+ AND s."activeConversationId"=NEW."conversationId" AND s."runtimeActorId" IS NOT NULL AND s.status='ACTIVE'
+) AND NOT EXISTS (
+ SELECT 1 FROM "ChatbotSession" s JOIN "Channel" c ON c.id=s."channelId" AND c."companyId"=s."companyId"
+ JOIN "ChatbotFlowVersion" v ON v.id=s."flowVersionId" AND v."companyId"=s."companyId" AND v."flowId"=s."flowId"
+ JOIN "Conversation" x ON x.id=s."conversationId" AND x."channelId"=s."channelId" AND x."contactId"=s."contactId"
+ JOIN "Contact" p ON p.id=s."contactId" AND p."companyId"=s."companyId"
+ WHERE s."companyId"=NEW."companyId" AND s."channelId"=NEW."channelId" AND s."contactId"=NEW."contactId"
+ AND s."conversationId"=NEW."conversationId" AND s."activeConversationId"=NEW."conversationId"
+ AND c.provider='sandbox' AND s."runtimeAdapter"='GENERIC_ISOLATED_V1' AND s."runtimeActorId" IS NULL
+ AND s."campaignId" IS NULL AND s."campaignRecipientId" IS NULL AND s."semanticRevision" BETWEEN 0 AND 100
+ AND s.status='ACTIVE' AND s."expiresAt">CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)
+ AND v.status='PUBLISHED' AND v."publishedAt" IS NOT NULL
+)
+BEGIN SELECT RAISE(ABORT,'AUTHORITY_CHATBOT_SESSION_REQUIRED'); END;
+-- statement
+CREATE TRIGGER IF NOT EXISTS generic_authority_transition_guard BEFORE UPDATE ON "ConversationAuthority"
+WHEN EXISTS (SELECT 1 FROM "ChatbotSession" s WHERE s."conversationId"=OLD."conversationId" AND s."runtimeAdapter"='GENERIC_ISOLATED_V1') AND (
+ NEW.id IS NOT OLD.id OR NEW."companyId" IS NOT OLD."companyId" OR NEW."channelId" IS NOT OLD."channelId"
+ OR NEW."conversationId" IS NOT OLD."conversationId" OR NEW."contactId" IS NOT OLD."contactId"
+ OR NEW."createdAt" IS NOT OLD."createdAt" OR NEW."policyVersion" IS NOT OLD."policyVersion"
+ OR NOT (CASE OLD.state
+   WHEN 'HUMAN_QUEUE' THEN NEW.state IN ('HUMAN_QUEUE','HUMAN','AI','CLOSED','CHATBOT')
+   WHEN 'CHATBOT' THEN NEW.state IN ('HUMAN','HUMAN_QUEUE','CLOSED')
+   WHEN 'HUMAN' THEN NEW.state IN ('HUMAN','HUMAN_QUEUE','AI','CLOSED')
+   WHEN 'AI' THEN NEW.state IN ('AI','HUMAN','HUMAN_QUEUE','CLOSED')
+   WHEN 'CLOSED' THEN NEW.state IN ('CLOSED','HUMAN_QUEUE','HUMAN') ELSE 0 END)
+ OR (CASE WHEN NEW.state IS NOT OLD.state OR NEW."ownerUserId" IS NOT OLD."ownerUserId"
+   THEN OLD.generation=9223372036854775807 OR NEW.generation!=OLD.generation+1
+   ELSE NEW.generation!=OLD.generation END)
+)
+BEGIN SELECT RAISE(ABORT,'AUTHORITY_INVALID_TRANSITION'); END;
