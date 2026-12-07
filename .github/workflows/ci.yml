@@ -251,6 +251,15 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
 
+      - name: Validate passive visual trigger bindings on disposable SQLite
+        shell: bash
+        run: |
+          export DATABASE_URL="file:${RUNNER_TEMP}/qevora-trigger-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.db"
+          npx prisma db push --schema prisma/schema.prisma --skip-generate
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-trigger-contract.test.ts src/lib/chatbot-trigger-binding.integration.ts
+        env:
+          TMPDIR: ${{ runner.temp }}
+
       - name: Validate durable inbound event on disposable SQLite
         shell: bash
         run: |
@@ -326,6 +335,19 @@ jobs:
 
       - name: Apply migration chain to disposable PostgreSQL
         run: npm run prisma:migrate:prod
+
+      - name: Validate passive visual trigger bindings and concurrency
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-trigger-contract.test.ts src/lib/chatbot-trigger-binding.integration.ts
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_visual_drafts_test?schema=public
+
+      - name: Create isolated trigger migration upgrade database
+        run: echo 'CREATE DATABASE qevora_trigger_upgrade_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+
+      - name: Validate trigger migration over legacy CLT data and application rollback
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-trigger-upgrade-postgres.integration.ts
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_trigger_upgrade_test?schema=public
 
       - name: Create dedicated contact import template database
         run: echo 'CREATE DATABASE qevora_contact_import_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma

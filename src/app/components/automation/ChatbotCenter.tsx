@@ -8,6 +8,7 @@ import type { ChatbotCenterData } from "@/lib/chatbot-center";
 import type { ChatbotDefinition } from "@/lib/chatbot-definition";
 import { setCampaignChatbotEnabled } from "./CampaignChatbotControl";
 import { ChatbotDraftManager } from "./chatbot-visual/ChatbotDraftManager";
+import ChatbotTriggerBindings from "./ChatbotTriggerBindings";
 
 const ChatbotFlowViewer = dynamic(() => import("./chatbot-visual/ChatbotFlowViewer"), {
   ssr: false,
@@ -176,6 +177,7 @@ export function ChatbotCenter() {
       </section>
 
       {data && <>
+        <ChatbotTriggerBindings />
         <ChatbotDraftManager onPublished={() => void read().catch(() => setError("A versão foi publicada. Atualize a Central para consultar o novo estado."))} published={data.flows.flatMap(flow => flow.versionId && flow.definition ? [{
           id: flow.versionId, label: [flow.name, "v" + flow.version, ...(campaignNamesByFlow.get(flow.id) ?? [])].join(" · ")
         }] : [])} />
