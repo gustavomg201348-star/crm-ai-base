@@ -246,6 +246,64 @@ model ChatbotReplyCorrelation {
   @@index([companyId, campaignId])
 }
 
+model ChatbotTriggerBinding {
+  id String @id @default(cuid())
+  companyId String
+  channelId String
+  campaignId String
+  wabaId String
+  templateName String
+  templateLanguage String
+  triggerType String @default("CAMPAIGN_TEMPLATE_BUTTON")
+  buttonIndex Int
+  optionPayload String
+  templateFingerprint String
+  flowId String
+  flowVersionId String
+  state String @default("CONFIGURED")
+  revision Int @default(0)
+  createdByUserId String
+  updatedByUserId String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_company_fkey")
+  channel Channel @relation(fields: [companyId, channelId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_channel_fkey")
+  campaign Campaign @relation(fields: [companyId, channelId, campaignId], references: [companyId, channelId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_campaign_fkey")
+  version ChatbotFlowVersion @relation(fields: [companyId, flowId, flowVersionId], references: [companyId, flowId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_version_fkey")
+  createdBy User @relation("TriggerBindingCreator", fields: [companyId, createdByUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_creator_fkey")
+  updatedBy User @relation("TriggerBindingUpdater", fields: [companyId, updatedByUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBinding_updater_fkey")
+  events ChatbotTriggerBindingEvent[]
+  @@unique([companyId, id], map: "TriggerBinding_scope_key")
+  @@index([companyId, state, id], map: "TriggerBinding_list_idx")
+}
+
+model ChatbotTriggerBindingEvent {
+  id String @id @default(cuid())
+  companyId String
+  bindingId String
+  channelId String
+  campaignId String
+  flowId String
+  flowVersionId String
+  actorUserId String
+  action String
+  previousRevision Int?
+  nextRevision Int
+  requestId String
+  fingerprint String
+  previousSnapshot String?
+  snapshot String
+  auditTransactionId String @default("")
+  createdAt DateTime @default(now())
+  binding ChatbotTriggerBinding @relation(fields: [companyId, bindingId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_binding_fkey")
+  campaign Campaign @relation(fields: [companyId, channelId, campaignId], references: [companyId, channelId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_campaign_fkey")
+  version ChatbotFlowVersion @relation(fields: [companyId, flowId, flowVersionId], references: [companyId, flowId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_version_fkey")
+  actor User @relation("TriggerBindingEventActor", fields: [companyId, actorUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_actor_fkey")
+  @@unique([companyId, requestId], map: "TriggerBindingEvent_request_key")
+  @@unique([companyId, bindingId, nextRevision], map: "TriggerBindingEvent_revision_key")
+  @@index([companyId, bindingId, createdAt], map: "TriggerBindingEvent_history_idx")
+}
+
 model ChatbotVisualDraft {
   id         String   @id @default(cuid())
   companyId  String
@@ -296,6 +354,8 @@ model ChatbotFlowVersion {
   sessions     ChatbotSession[]
 
   cltCampaignBindings CltChatbotCampaignBinding[]
+  triggerBindings ChatbotTriggerBinding[]
+  triggerBindingEvents ChatbotTriggerBindingEvent[]
 
   @@unique([companyId, flowId, number])
   @@unique([companyId, flowId, id])
@@ -442,6 +502,7 @@ model Company {
   openCreditRemoteIdentities OpenCreditRemoteIdentity[]
   chatbotFlows ChatbotFlow[]
   chatbotVisualDrafts ChatbotVisualDraft[]
+  chatbotTriggerBindings ChatbotTriggerBinding[]
   inboundEvents ConversationInboundEvent[]
   contactImportBatches ContactImportBatch[]
   quickReplies QuickReply[]
@@ -777,6 +838,7 @@ model Channel {
   conversations Conversation[] @relation("ConversationChannel")
   inboundEvents ConversationInboundEvent[]
   conversationAuthorities ConversationAuthority[]
+  triggerBindings ChatbotTriggerBinding[]
   chatbotSessions ChatbotSession[]
   replyCorrelations ChatbotReplyCorrelation[]
 
@@ -886,6 +948,9 @@ model User {
   ownedAuthorities ConversationAuthority[] @relation("AuthorityOwner")
   authorityEvents AuthorityEvent[] @relation("AuthorityActor")
   outboundOperations OutboundOperation[] @relation("OutboundActor")
+  createdTriggerBindings ChatbotTriggerBinding[] @relation("TriggerBindingCreator")
+  updatedTriggerBindings ChatbotTriggerBinding[] @relation("TriggerBindingUpdater")
+  triggerBindingEvents ChatbotTriggerBindingEvent[] @relation("TriggerBindingEventActor")
   @@unique([companyId, id])
 
   @@index([companyId])
@@ -1441,6 +1506,8 @@ model Campaign {
   replyCorrelations ChatbotReplyCorrelation[]
 
   cltChatbotBinding CltChatbotCampaignBinding?
+  triggerBindings ChatbotTriggerBinding[]
+  triggerBindingEvents ChatbotTriggerBindingEvent[]
 
   @@unique([companyId, channelId, id])
   @@index([companyId])

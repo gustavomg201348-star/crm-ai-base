@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
+import dynamic from "next/dynamic";
+const TriggerBindings = dynamic(() => import("./ChatbotTriggerBindings"), { ssr: false });
 
 const campaignEndpoint = "/api/campaigns/clt-chatbot";
 
@@ -25,6 +27,7 @@ export function CampaignChatbotControl({ campaign }: { campaign: { id: string; s
   const [title, setTitle] = useState("Conferir");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [visualBinding, setVisualBinding] = useState(false);
   const inFlight = useRef(false);
 
   const read = useCallback(async (signal?: AbortSignal) => {
@@ -127,6 +130,8 @@ export function CampaignChatbotControl({ campaign }: { campaign: { id: string; s
       {state && !state.binding && campaign.status !== "DRAFT" && <p className="mt-2 text-xs text-slate-600">O vínculo de uma nova campanha é configurado no rascunho.</p>}
       {error && <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{error}</p>}
       <button type="button" disabled={busy} onClick={() => void refresh()} className="mt-2 text-xs font-semibold text-brand disabled:opacity-50">Atualizar status</button>
+      <button type="button" onClick={() => setVisualBinding(value => !value)} className="ml-3 mt-2 text-xs font-semibold text-brand" aria-expanded={visualBinding}>Vinculação visual sem ativação</button>
+      {visualBinding && <TriggerBindings initialCampaignId={campaign.id} />}
     </section>
   );
 }
