@@ -206,11 +206,9 @@ export async function POST(request: NextRequest) {
         const channel = verified.channel;
 
         if (status.opaqueCallbackData?.startsWith("qevora-chatbot-07c:")) {
-          const { authenticateCommercialMetaStatus } = await import("@/lib/chatbot-commercial-receipt");
-          const evidence = await authenticateCommercialMetaStatus(prisma, { rawBody,
+          await (await import("@/lib/chatbot-clt-runtime")).commercialChatbotRuntime.reconcileVerifiedStatus({ rawBody,
             signature: request.headers.get("x-hub-signature-256"), phoneNumberId: status.phoneNumberId,
             providerMessageId: status.messageId, opaque: status.opaqueCallbackData, status: status.status });
-          if (evidence) await (await import("@/lib/chatbot-clt-runtime")).commercialChatbotRuntime.reconcile(evidence);
         }
 
         const errorMessage = status.errorMessage

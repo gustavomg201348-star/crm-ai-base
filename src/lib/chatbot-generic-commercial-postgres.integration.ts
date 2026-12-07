@@ -36,6 +36,10 @@ async function main() {
   const { createOutboundOperationService } = await import("./outbound-operation.service");
   const { assignConversationToUser, maybeAutoAssignConversation } = await import("./lead-assignment");
   const { cltBlocksAiSend, requireCltHumanSend } = await import("./chatbot-clt-outbound-policy");
+  // Prime both imports as in the production-route CLT harness. Node 20/tsx
+  // must share the private HMAC capability issuer with lazy persistence.
+  await import("./meta-inbound-provenance");
+  await import("./inbound-message");
   const webhook = await import("../app/api/webhooks/whatsapp/route");
   const provider = { db, provider: "postgresql" as const };
   const secret = "synthetic-07c-webhook-signing-only";

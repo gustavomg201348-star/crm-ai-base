@@ -347,7 +347,7 @@ jobs:
       - name: Validate commercial chatbot admission, dispatch and authenticated receipts with simulated transport
         run: |
           npm run prisma:migrate:prod
-          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-generic-commercial-postgres.integration.ts
+          node --conditions=react-server --unhandled-rejections=strict --import tsx src/lib/chatbot-generic-commercial-postgres.integration.ts
         env:
           DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_generic_commercial_test?schema=public
 

@@ -2,7 +2,7 @@ import type { ChatbotSession, Message, OutboundOperation } from "@prisma/client"
 import { authorityStorage, type AuthorityDatabase, type AuthorityTx } from "./conversation-authority-storage";
 import { resolveCommercialChatbotAdmission } from "./chatbot-generic-commercial-admission";
 import { commercialAdapter, commercialHandoffKind, commercialOutboundOrigin, createCommercialChatbotSessionStore } from "./chatbot-generic-session-store";
-import { commercialMetaCallback, readCommercialMetaStatus, type CommercialMetaStatus } from "./chatbot-commercial-receipt";
+import { authenticateCommercialMetaStatus, commercialMetaCallback, readCommercialMetaStatus } from "./chatbot-commercial-receipt";
 import { buildChatbotMetaButtonPayload, buildChatbotMetaListPayload } from "./chatbot-meta-interactive-payload";
 import { buildMetaTextMessagePayload, sendMetaChatbotMessage } from "./meta-whatsapp";
 import { ChatbotError } from "./chatbot-definition";
@@ -109,8 +109,10 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
       companyId: op.companyId, channelId: op.channelId, conversationId: op.conversationId } });
   }
 
-  async function reconcile(evidence: CommercialMetaStatus) {
+  async function reconcileVerifiedStatus(input: Parameters<typeof authenticateCommercialMetaStatus>[1]) {
     if (database.provider !== "postgresql") return;
+    const evidence = await authenticateCommercialMetaStatus(db, input);
+    if (!evidence) return;
     const fact = readCommercialMetaStatus(evidence);
     const op = await db.outboundOperation.findFirst({ where: {
       id: fact.operationId, companyId: fact.companyId, channelId: fact.channelId, origin: commercialOutboundOrigin
@@ -159,5 +161,5 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
     }
   }
 
-  return { ingestVerified, reconcile, drain };
+  return { ingestVerified, reconcileVerifiedStatus, drain };
 }
