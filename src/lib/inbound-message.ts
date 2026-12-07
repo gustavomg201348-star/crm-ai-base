@@ -380,7 +380,7 @@ export async function processInboundMessage({
         providerMessageId: providerMessageId ?? null,
         ...replyFields
     }, replyMetadata && channelId ? { companyId, channelId, contactId: contact.id, senderPhone: phone, contextProviderMessageId, metadata: replyMetadata } : undefined, companyId, provenance,
-    authenticatedInput ? (await import("./chatbot-clt-runtime")).cltChatbotRuntime.ingestVerified : undefined);
+    authenticatedInput ? (await import("./chatbot-clt-runtime")).ingestVerifiedChatbots : undefined);
     chatbotHandled = persisted.chatbotHandled;
   } catch (error) {
     if (providerMessageId && isProviderMessageIdUniqueViolation(error)) {
