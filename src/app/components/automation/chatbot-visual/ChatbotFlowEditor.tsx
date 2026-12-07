@@ -13,6 +13,9 @@ import type { FlowEdge, FlowNode } from "@/lib/chatbot-visual-types";
 import { EditorBlockPanel, Destinations } from "./EditorBlockPanel";
 import { DraftRequestError, draftMutation, draftRequest, type VisualDraft } from "./draft-client";
 import type { EditorDocument } from "@/lib/chatbot-visual-editor";
+import { ChatbotPublicationHistory } from "./ChatbotPublicationHistory";
+import { usePublicationHistory } from "./publication-client";
+import type { VisualVersionSummary } from "@/lib/chatbot-visual-publication";
 import { FlowDetailsPanel } from "./FlowDetailsPanel";
 import { nodeTypes, stepPresentation } from "./FlowNodes";
 import { replyToSimulation, restartSimulation, startSimulation, stopSimulation, type Simulation } from "@/lib/chatbot-visual-simulator";
@@ -22,7 +25,7 @@ import "./flow-viewer.css";
 import "./flow-editor.css";
 import "./flow-simulator.css";
 
-type Props = { definition?: unknown; draft?: VisualDraft; simulateOnOpen?: boolean; flowName: string; versionLabel: string; triggerLabel: string; onClose: () => void; onSaved?: () => void; onReload?: () => Promise<void> };
+type Props = { definition?: unknown; draft?: VisualDraft; simulateOnOpen?: boolean; flowName: string; versionLabel: string; triggerLabel: string; onClose: () => void; onSaved?: () => void; onPublished?: () => void; onCopyVersion?: (version: VisualVersionSummary) => void; onReload?: () => Promise<void> };
 type State = { history: EditorHistory; error: string };
 function reducer(state: State, command: EditorCommand | { kind: "saved"; document: EditorDocument }): State {
   if (command.kind === "saved") return { ...state, history: { ...state.history, original: command.document, group: undefined } };
@@ -38,7 +41,7 @@ export default function ChatbotFlowEditor(props: Props) {
   return <ReactFlowProvider><EditorCanvas {...props} initial={initial} /></ReactFlowProvider>;
 }
 
-function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, triggerLabel, onClose, onSaved, onReload }: Props & { initial: EditorHistory }) {
+function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, triggerLabel, onClose, onSaved, onPublished, onCopyVersion, onReload }: Props & { initial: EditorHistory }) {
   const [{ history, error }, dispatch] = useReducer(reducer, initial, history => ({ history, error: "" }));
   const [mode, setMode] = useState<"view" | "edit">("edit");
   const [simulation, setSimulation] = useState<{ session: Simulation; document: EditorDocument; viewport: DraftViewport | null;
@@ -55,7 +58,12 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
   const [name, setName] = useState(flowName);
   const [savedName, setSavedName] = useState(flowName);
   const [revision, setRevision] = useState(draft?.revision ?? 0);
-  const [saving, setSaving] = useState(false);
+  const [savingDraft, setSaving] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const saving = savingDraft || publishing;
+  const [publicationHistoryOpen, setPublicationHistoryOpen] = useState(false);
+  const [published, setPublished] = useState<VisualVersionSummary | null>(null);
+  const publications = usePublicationHistory(draft?.id);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [conflict, setConflict] = useState(false);
@@ -104,7 +112,7 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
   }, [viewportWork]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || window.document.querySelector("dialog[open]")) return;
       event.preventDefault(); event.stopImmediatePropagation(); escapeAction.current();
     };
     window.document.addEventListener("keydown", escape, true);
@@ -230,6 +238,33 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
     }
   }
 
+  async function publish() {
+    if (!draft || !publications.history || dirty || !validation.definition || !viewportReady ||
+        conflict || mutationLock.current || viewportWork.phase !== "editor") return;
+    if (!window.confirm("Publicar a revisão salva como uma versão imutável? Publicar este fluxo não ativa o atendimento automático.")) return;
+    mutationLock.current = true;
+    setPublishing(true);
+    setSaveError("");
+    try {
+      const response = await draftRequest<{ revision: number; version: VisualVersionSummary }>(new URLSearchParams({ id: draft.id }),
+        draftMutation("PATCH", { action: "publish", revision, latestVersionId: publications.history.latestVersionId }));
+      setRevision(response.revision);
+      setPublished(response.version);
+      publications.reload();
+      onSaved?.();
+      onPublished?.();
+    } catch (cause) {
+      if (cause instanceof DraftRequestError && cause.status === 409 && cause.code !== "ALREADY_PUBLISHED") {
+        setConflict(true);
+        publications.reload();
+      }
+      setSaveError(cause instanceof Error ? cause.message : "Não foi possível publicar.");
+    } finally {
+      mutationLock.current = false;
+      setPublishing(false);
+    }
+  }
+
   async function reloadDraft() {
     if (!onReload || mutationLock.current || !window.confirm("Descartar a cópia local e carregar a revisão mais recente?")) return;
     mutationLock.current = true;
@@ -337,9 +372,34 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
           className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-1 text-sm" />
       </label>
       <button type="button" onClick={() => void saveDraft()} disabled={!viewportReady || saving || conflict || simulating || restoring}
-        className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{saving ? "Salvando…" : "Salvar rascunho"}</button>
+        className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingDraft ? "Salvando…" : "Salvar rascunho"}</button>
       {conflict && <button type="button" disabled={saving || simulating || restoring} onClick={() => void reloadDraft()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Carregar revisão atual</button>}
     </div>}
+    {draft && !simulating && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
+      <div className="space-y-0.5">
+        <p className="font-semibold text-slate-900">Publicar este fluxo não ativa o atendimento automático.</p>
+        <p className="text-slate-600" aria-live="polite">
+          {publications.history ? (publications.history.versions[0] ? "Última publicação · v" + publications.history.versions[0].number : "Sem versão publicada") :
+            publications.error ? "Histórico indisponível" : "Consultando publicação…"}
+          {dirty && " · Salve as alterações para publicar."}
+        </p>
+        {published && <p className="font-semibold text-emerald-800" role="status">Versão v{published.number} publicada.</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {publications.error && <button type="button" onClick={publications.reload}
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">Tentar novamente</button>}
+        <button type="button" disabled={publishing || restoring} onClick={() => setPublicationHistoryOpen(true)}
+          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">Histórico de versões</button>
+        <button type="button" onClick={() => void publish()}
+          disabled={!publications.history || !validation.definition || !viewportReady || dirty || conflict || saving || restoring}
+          className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white disabled:opacity-50">{publishing ? "Publicando…" : "Publicar"}</button>
+      </div>
+    </div>}
+    {draft && publicationHistoryOpen && <ChatbotPublicationHistory scope={{ draftId: draft.id }} flowName={name}
+      onClose={() => setPublicationHistoryOpen(false)} onCopy={onCopyVersion && (version => {
+        if (mutationLock.current || (dirty && !window.confirm("Descartar as alterações locais e criar um rascunho a partir desta versão?"))) return;
+        onCopyVersion(version);
+      })} />}
     {saveError && <p className="q-editor-error" role="alert">{conflict ? "Conflito de revisão. A cópia local foi preservada. " : ""}{saveError}</p>}
     {simulationError && <p className="q-editor-error" role="alert">{simulationError}</p>}
     {error && <p className="q-editor-error" role="alert">{error}</p>}

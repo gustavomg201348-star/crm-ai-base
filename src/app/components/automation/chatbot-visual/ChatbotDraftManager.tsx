@@ -3,6 +3,8 @@
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Archive, Copy, FilePlus2, Pencil, RotateCcw } from "lucide-react";
+import { ChatbotPublicationHistory } from "./ChatbotPublicationHistory";
+import type { VisualVersionSummary } from "@/lib/chatbot-visual-publication";
 import { draftMutation, draftRequest, type DraftRow, type VisualDraft } from "./draft-client";
 
 const Editor = dynamic(() => import("./ChatbotFlowEditor"), {
@@ -12,10 +14,10 @@ const button = "inline-flex min-h-10 items-center justify-center gap-2 rounded-l
 const field = "min-h-10 w-full rounded-lg border border-line bg-white px-3 py-2 text-sm text-slate-900";
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
 type Published = { id: string; label: string };
-type Creation = { name: string; sourceDraftId?: string; sourceVersionId?: string };
+type Creation = { name: string; sourceDraftId?: string; sourceVersionId?: string; sourceLabel?: string };
 type DraftList = { drafts: DraftRow[]; next: string | null };
 
-export function ChatbotDraftManager({ published }: { published: Published[] }) {
+export function ChatbotDraftManager({ published, onPublished }: { published: Published[]; onPublished: () => void }) {
   const [archived, setArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -27,6 +29,7 @@ export function ChatbotDraftManager({ published }: { published: Published[] }) {
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [creation, setCreation] = useState<Creation | null>(null);
+  const [history, setHistory] = useState<DraftRow | null>(null);
   const [editor, setEditor] = useState<VisualDraft | null>(null);
   const [editorKey, setEditorKey] = useState(0);
 
@@ -63,11 +66,19 @@ export function ChatbotDraftManager({ published }: { published: Published[] }) {
     setEditorKey(key => key + 1);
   }
 
+  function copyVersion(name: string, version: VisualVersionSummary) {
+    const label = name + " · v" + version.number;
+    setEditor(null);
+    setHistory(null);
+    setCreation({ name, sourceVersionId: version.id, sourceLabel: label });
+  }
+
   function saveNew(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!creation) return;
     void run(async () => {
-      const { draft } = await draftRequest<{ draft: VisualDraft }>(new URLSearchParams(), draftMutation("POST", creation));
+      const { name, sourceDraftId, sourceVersionId } = creation;
+      const { draft } = await draftRequest<{ draft: VisualDraft }>(new URLSearchParams(), draftMutation("POST", { name, sourceDraftId, sourceVersionId }));
       setCreation(null);
       setArchived(false);
       setSearch("");
@@ -107,8 +118,9 @@ export function ChatbotDraftManager({ published }: { published: Published[] }) {
         <input className={field + " mt-1"} required maxLength={120} disabled={busy} value={creation.name} onChange={event => setCreation({ ...creation, name: event.target.value })} />
       </label>
       {!creation.sourceDraftId && <label className="min-w-[12rem] flex-1 text-xs font-semibold">Origem
-        <select className={field + " mt-1"} disabled={busy} value={creation.sourceVersionId ?? ""} onChange={event => setCreation({ ...creation, sourceVersionId: event.target.value || undefined })}>
+        <select className={field + " mt-1"} disabled={busy} value={creation.sourceVersionId ?? ""} onChange={event => setCreation({ ...creation, sourceVersionId: event.target.value || undefined, sourceLabel: undefined })}>
           <option value="">Fluxo vazio</option>
+          {creation.sourceVersionId && creation.sourceLabel && !published.some(item => item.id === creation.sourceVersionId) && <option value={creation.sourceVersionId}>{creation.sourceLabel}</option>}
           {published.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
       </label>}
@@ -135,14 +147,18 @@ export function ChatbotDraftManager({ published }: { published: Published[] }) {
         </div>
         <div className="flex flex-wrap gap-2">
           {!row.archivedAt && <button type="button" disabled={busy} className={button} onClick={() => void run(() => open(row.id))}><Pencil size={15} /> Abrir</button>}
+          {row.archivedAt && <button type="button" disabled={busy} className={button} onClick={() => setHistory(row)}>Histórico de versões</button>}
           <button type="button" disabled={busy} className={button} onClick={() => setCreation({ name: ("Cópia de " + row.name).slice(0, 120), sourceDraftId: row.id })}><Copy size={15} /> Duplicar</button>
           <button type="button" disabled={busy} className={button} onClick={() => archive(row)}>{row.archivedAt ? <RotateCcw size={15} /> : <Archive size={15} />}{row.archivedAt ? "Restaurar" : "Arquivar"}</button>
         </div>
       </li>)}
     </ul> : <p className="mt-3 text-sm text-slate-600">{archived ? "Nenhum rascunho arquivado." : "Nenhum rascunho encontrado."}</p>)}
     {!loading && data?.next && <button type="button" className={button} disabled={busy} onClick={more}>Carregar mais</button>}
+    {history && <ChatbotPublicationHistory scope={{ draftId: history.id }} flowName={history.name}
+      onClose={() => setHistory(null)} onCopy={version => copyVersion(history.name, version)} />}
     {editor && <Editor key={editorKey} draft={editor} flowName={editor.name} versionLabel="Editor visual"
       triggerLabel="Configure as conexões do rascunho no canvas."
-      onClose={() => setEditor(null)} onSaved={() => setRefresh(value => value + 1)} onReload={() => open(editor.id)} />}
+      onClose={() => setEditor(null)} onSaved={() => setRefresh(value => value + 1)} onPublished={onPublished}
+      onCopyVersion={version => copyVersion(editor.name, version)} onReload={() => open(editor.id)} />}
   </section>;
 }

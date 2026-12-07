@@ -319,6 +319,11 @@ jobs:
         env:
           DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_visual_drafts_test?schema=public
 
+      - name: Validate visual publication and commercial isolation
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx src/lib/chatbot-visual-publication-postgres.integration.ts
+        env:
+          DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_visual_drafts_test?schema=public
+
       - name: Apply migration chain to disposable PostgreSQL
         run: npm run prisma:migrate:prod
 

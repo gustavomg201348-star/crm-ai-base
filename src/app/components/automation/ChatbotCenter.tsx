@@ -176,7 +176,7 @@ export function ChatbotCenter() {
       </section>
 
       {data && <>
-        <ChatbotDraftManager published={data.flows.flatMap(flow => flow.versionId && flow.definition ? [{
+        <ChatbotDraftManager onPublished={() => void read().catch(() => setError("A versão foi publicada. Atualize a Central para consultar o novo estado."))} published={data.flows.flatMap(flow => flow.versionId && flow.definition ? [{
           id: flow.versionId, label: [flow.name, "v" + flow.version, ...(campaignNamesByFlow.get(flow.id) ?? [])].join(" · ")
         }] : [])} />
         <div className="grid items-start gap-4 lg:grid-cols-2">
@@ -214,7 +214,7 @@ export function ChatbotCenter() {
                   {campaignNamesByFlow.has(flow.id) && (
                     <p className="mt-1 break-words text-xs text-slate-600">{campaignNamesByFlow.get(flow.id)?.join(" · ")}</p>
                   )}
-                  <p className="my-1 text-xs text-slate-600">{flow.version ? "Publicado — somente leitura · v" + flow.version : "Sem versão publicada"} · {flow.isActive ? "Habilitado" : "Desabilitado"}</p>
+                  <p className="my-1 text-xs text-slate-600">{flow.version ? "Publicado — somente leitura · v" + flow.version : "Sem versão publicada"} · {data.enabled && data.campaigns.some(binding => binding.flowId === flow.id && binding.enabled) ? "Campanha ativa" : campaignNamesByFlow.has(flow.id) ? "Vinculado · automação pausada" : "Sem vínculo comercial"}</p>
                   {flow.definition && <FlowDetails definition={flow.definition} title="Ver versão publicada" flowName={flow.name} versionLabel={`Publicada v${flow.version}`}
                     triggerLabel={data.campaigns.some(binding => binding.flowId === flow.id) ? `Template de campanha: ${Array.from(new Set(data.campaigns.filter(binding => binding.flowId === flow.id).map(binding => binding.optionId === "CONFERIR" ? "Conferir" : "Verificar"))).join(" / ")}` : "Nenhum gatilho vinculado nesta Central."} />}
                   {flow.version && !flow.definition && <p className="text-xs text-slate-600">Visualização da versão indisponível.</p>}
