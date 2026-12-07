@@ -4,6 +4,7 @@ import { getSessionOrUnauthorized, requireCompanyAdmin } from "@/lib/permissions
 import { createEditorHistory, emptyEditorDocument } from "@/lib/chatbot-visual-editor";
 import { draftRecord, hydrateDraft, serializeDraft } from "@/lib/chatbot-visual-draft";
 
+import { draftIdFromVisualVersion, publishVisualDraft } from "@/lib/chatbot-visual-publication";
 import { maxDraftRequestBytes } from "@/lib/chatbot-visual-draft-limits";
 
 export const runtime = "nodejs";
@@ -45,9 +46,9 @@ async function bodyOf(request: NextRequest) {
 }
 async function authorize(request: NextRequest) {
   const { session, response } = await getSessionOrUnauthorized(request);
-  if (response) return { response, companyId: null } as const;
+  if (response) return { response, companyId: null, actorUserId: null } as const;
   const denied = requireCompanyAdmin(session);
-  return denied ? { response: denied, companyId: null } as const : { response: null, companyId: session.companyId } as const;
+  return denied ? { response: denied, companyId: null, actorUserId: null } as const : { response: null, companyId: session.companyId, actorUserId: session.id } as const;
 }
 
 export async function GET(request: NextRequest) {
@@ -91,6 +92,7 @@ export async function POST(request: NextRequest) {
       (body.sourceVersionId !== undefined && !validId(body.sourceVersionId)) ||
       (body.sourceDraftId !== undefined && body.sourceVersionId !== undefined)) return fail(400, "INVALID_DRAFT");
   try {
+    let draftId: string | undefined;
     let document = emptyEditorDocument();
     let viewport = null as ReturnType<typeof hydrateDraft>["viewport"];
     if (typeof body.sourceDraftId === "string") {
@@ -101,13 +103,14 @@ export async function POST(request: NextRequest) {
       ({ document, viewport } = hydrateDraft(source.content, source.layout));
     } else if (typeof body.sourceVersionId === "string") {
       const source = await prisma.chatbotFlowVersion.findFirst({
-        where: { companyId, id: body.sourceVersionId, status: "PUBLISHED" }, select: { definition: true }
+        where: { companyId, id: body.sourceVersionId, status: "PUBLISHED" }, select: { id: true, flowId: true, definition: true }
       });
       if (!source) return fail(404, "VERSION_NOT_FOUND");
       document = createEditorHistory(JSON.parse(source.definition)).present;
+      draftId = draftIdFromVisualVersion(source.flowId, source.id);
     }
     const draft = await prisma.chatbotVisualDraft.create({
-      data: { companyId, name, ...serializeDraft(document, viewport) }, select: summary
+      data: { id: draftId, companyId, name, ...serializeDraft(document, viewport) }, select: summary
     });
     return NextResponse.json({ draft: { ...draft, document, viewport } }, { status: 201, headers });
   } catch {
@@ -116,7 +119,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const { response, companyId } = await authorize(request);
+  const { response, companyId, actorUserId } = await authorize(request);
   if (response) return response;
   const id = request.nextUrl.searchParams.get("id");
   if (!validId(id)) return fail(400, "INVALID_DRAFT");
@@ -124,9 +127,29 @@ export async function PATCH(request: NextRequest) {
   let operation: Record<string, unknown>;
   let payload: { name?: string; content?: string; layout?: string; archivedAt?: Date | null };
   try {
-    operation = draftRecord(await bodyOf(request), ["revision", "action", "name", "document", "viewport"]);
+    operation = draftRecord(await bodyOf(request), ["revision", "action", "name", "document", "viewport", "latestVersionId"]);
     if (typeof operation.revision !== "number" || !Number.isSafeInteger(operation.revision) ||
         operation.revision < 0 || operation.revision >= 2_147_483_647) return fail(400, "INVALID_DRAFT");
+    if (operation.action === "publish") {
+      if (!actorUserId || Object.keys(operation).length !== 3 ||
+          (operation.latestVersionId !== null && !validId(operation.latestVersionId))) return fail(400, "INVALID_DRAFT");
+      try {
+        const result = await publishVisualDraft(prisma, {
+          companyId, actorUserId, draftId: id, revision: operation.revision, latestVersionId: operation.latestVersionId
+        });
+        switch (result.status) {
+          case "PUBLISHED": return NextResponse.json(result, { status: 201, headers });
+          case "INVALID_DEFINITION": return NextResponse.json(result, { status: 422, headers });
+          case "FORBIDDEN": return fail(403, result.status);
+          case "DRAFT_NOT_FOUND": return fail(404, result.status);
+          case "CONFLICT": return fail(409, result.status);
+          case "ALREADY_PUBLISHED": return fail(409, result.status);
+        }
+      } catch {
+        return fail(500, "PUBLICATION_UNAVAILABLE");
+      }
+    }
+    if (operation.latestVersionId !== undefined) return fail(400, "INVALID_DRAFT");
     if (operation.action === "save") {
       const name = nameOf(operation.name);
       if (!name) return fail(400, "INVALID_DRAFT");

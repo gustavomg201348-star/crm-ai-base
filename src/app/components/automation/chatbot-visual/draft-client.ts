@@ -5,8 +5,10 @@ export type DraftRow = { id: string; name: string; revision: number; archivedAt:
 export type VisualDraft = DraftRow & { document: EditorDocument; viewport: DraftViewport | null };
 
 export class DraftRequestError extends Error {
-  constructor(readonly status: number) {
-    super(status === 409 ? "Outro administrador alterou este rascunho." :
+  constructor(readonly status: number, readonly code?: string) {
+    super(code === "ALREADY_PUBLISHED" ? "Esta definição já é a versão publicada mais recente." :
+      status === 422 ? "O rascunho persistido tem pendências de validação." :
+      status === 409 ? "Outro administrador alterou este rascunho." :
       status === 400 ? "Revise o nome, o conteúdo e os limites do rascunho." :
       status === 404 ? "O rascunho ou a versão de origem não está disponível." : "Não foi possível concluir a operação.");
   }
@@ -14,7 +16,10 @@ export class DraftRequestError extends Error {
 
 export async function draftRequest<T>(params: URLSearchParams, options?: RequestInit): Promise<T> {
   const response = await fetch("/api/chatbot/drafts?" + params, { cache: "no-store", ...options });
-  if (!response.ok) throw new DraftRequestError(response.status);
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new DraftRequestError(response.status, payload?.error ?? payload?.status);
+  }
   return response.json();
 }
 

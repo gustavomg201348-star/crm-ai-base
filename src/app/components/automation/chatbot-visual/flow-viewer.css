@@ -7,8 +7,8 @@
 .q-flow-header h2 { font-size: 18px; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; margin: 2px 0 0; }
 .q-flow-readonly { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; background: #f1f5f9; border-radius: 4px; color: #475569; font-size: 12px; white-space: nowrap; }
 .q-flow-header-actions, .q-flow-toolbar { display: flex; gap: 4px; }
-.q-flow-dialog button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 4px; background: transparent; color: #475569; }
-.q-flow-dialog button:hover { background: #eff6ff; color: #2563eb; }
+.q-flow-dialog button:not(:where(.q-publication-button)) { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 36px; height: 36px; border: 0; border-radius: 4px; background: transparent; color: #475569; }
+.q-flow-dialog button:not(:where(.q-publication-button)):hover { background: #eff6ff; color: #2563eb; }
 .q-flow-dialog button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
 .q-flow-workspace { display: grid; flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr); }
 .q-flow-workspace.show-details { grid-template-columns: minmax(0, 1fr) 304px; }
