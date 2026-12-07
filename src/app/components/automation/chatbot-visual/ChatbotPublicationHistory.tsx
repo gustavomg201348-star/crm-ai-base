@@ -9,7 +9,7 @@ import { compareChatbotVersions } from "@/lib/chatbot-visual-version-comparison"
 import { publishedDefinition, readVersionData, type PublicationHistory, type PublicationScope } from "./publication-client";
 
 const Viewer = dynamic(() => import("./ChatbotFlowViewer"), { ssr: false });
-const button = "inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50";
+const button = "q-publication-button inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
 
 type Props = { scope: PublicationScope; flowName: string; onClose: () => void; onCopy?: (version: VisualVersionSummary) => void };

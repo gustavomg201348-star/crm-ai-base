@@ -372,8 +372,8 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
           className="mt-1 block w-full rounded-lg border border-slate-300 px-2 py-1 text-sm" />
       </label>
       <button type="button" onClick={() => void saveDraft()} disabled={!viewportReady || saving || conflict || simulating || restoring}
-        className="rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingDraft ? "Salvando…" : "Salvar rascunho"}</button>
-      {conflict && <button type="button" disabled={saving || simulating || restoring} onClick={() => void reloadDraft()} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold">Carregar revisão atual</button>}
+        className="q-publication-button min-h-9 rounded-lg bg-brand px-3 hover:bg-brand/90 py-2 text-sm font-semibold text-white disabled:opacity-50">{savingDraft ? "Salvando…" : "Salvar rascunho"}</button>
+      {conflict && <button type="button" disabled={saving || simulating || restoring} onClick={() => void reloadDraft()} className="q-publication-button min-h-9 rounded-lg border border-slate-300 px-3 hover:bg-slate-50 py-2 text-sm font-semibold">Carregar revisão atual</button>}
     </div>}
     {draft && !simulating && <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
       <div className="space-y-0.5">
@@ -387,12 +387,12 @@ function EditorCanvas({ initial, draft, simulateOnOpen, flowName, versionLabel, 
       </div>
       <div className="flex flex-wrap gap-2">
         {publications.error && <button type="button" onClick={publications.reload}
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">Tentar novamente</button>}
+          className="q-publication-button min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 hover:bg-slate-50 py-1.5 font-semibold">Tentar novamente</button>}
         <button type="button" disabled={publishing || restoring} onClick={() => setPublicationHistoryOpen(true)}
-          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold">Histórico de versões</button>
+          className="q-publication-button min-h-9 rounded-lg border border-slate-300 bg-white px-2.5 hover:bg-slate-50 py-1.5 font-semibold">Histórico de versões</button>
         <button type="button" onClick={() => void publish()}
           disabled={!publications.history || !validation.definition || !viewportReady || dirty || conflict || saving || restoring}
-          className="rounded-lg bg-brand px-3 py-1.5 font-semibold text-white disabled:opacity-50">{publishing ? "Publicando…" : "Publicar"}</button>
+          className="q-publication-button min-h-9 rounded-lg bg-brand px-3 hover:bg-brand/90 py-1.5 font-semibold text-white disabled:opacity-50">{publishing ? "Publicando…" : "Publicar"}</button>
       </div>
     </div>}
     {draft && publicationHistoryOpen && <ChatbotPublicationHistory scope={{ draftId: draft.id }} flowName={name}
