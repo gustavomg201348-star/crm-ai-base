@@ -230,6 +230,7 @@ export async function POST(request: NextRequest) {
             channelId: channel.id,
             providerMessageId: status.messageId,
             status: status.status,
+            errorCode: status.errorCode,
             errorMessage
           }),
           touchChannel: () => prisma.channel.update({

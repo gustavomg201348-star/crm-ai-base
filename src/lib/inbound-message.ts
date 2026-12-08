@@ -421,7 +421,6 @@ export async function processInboundMessage({
   const updated = await prisma.conversation.update({
     where: { id: conversation.id },
     data: {
-      unreadCount: { increment: 1 },
       lastMessageAt: receivedAt,
       lastMessagePreview: messageBody,
       lastInboundMessageAt: receivedAt,

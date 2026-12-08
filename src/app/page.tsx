@@ -12,6 +12,7 @@ import {
 } from "react";
 import NextImage from "next/image";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
+import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
 import {
   aiActions,
@@ -1484,6 +1485,7 @@ function withStableConversationContactName({
   next: ConversationRow;
   origin: string;
 }) {
+  if (previous && isOlderReadSnapshot(previous, next)) return previous;
   const sameConversation = previous?.id === next.id;
   const sameContact = previous?.contact.id === next.contact.id;
 
@@ -2355,14 +2357,19 @@ export default function Home() {
   const markConversationRead = useCallback(
     async (conversationId: string) => {
       const response = await fetch(`/api/conversations/${conversationId}/read`, {
-        method: "POST"
+        method: "POST",
+        headers: { "X-Qevora-Read-Ack": "compact-v1" }
       });
 
       if (!response.ok) return null;
 
-      const data = (await response.json()) as { conversation: ConversationRow };
-      mergeConversation(data.conversation, "click-read");
-      return data.conversation;
+      const data = (await response.json()) as { readAck?: ConversationReadAck; conversation?: ConversationRow };
+      if (data.readAck) {
+        const ack = data.readAck;
+        setSelectedConversation(current => current ? applyConversationReadAck(current, ack) : current);
+        setConversationList(current => current.map(item => applyConversationReadAck(item, ack)));
+      } else if (data.conversation) mergeConversation(data.conversation, "click-read");
+      return data.conversation ?? null;
     },
     [mergeConversation]
   );
@@ -3420,8 +3427,6 @@ export default function Home() {
     const optimisticConversation: ConversationRow = {
       ...conversation,
       updatedAt: now,
-      unreadCount: 0,
-      lastReadAt: now,
       lastMessageAt: now,
       lastMessagePreview: messageBody,
       contact: {

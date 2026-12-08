@@ -82,7 +82,7 @@ material("02 first sequence, exact Message linkage, monotonicity and no duplicat
   assert.ok(rows[0].createdAt instanceof Date);
   const after = await db.conversation.findUniqueOrThrow({ where: { id: f.conversation.id } });
   assert.equal(after.updatedAt.getTime(), f.conversation.updatedAt.getTime());
-  assert.equal(after.unreadCount, f.conversation.unreadCount);
+  assert.equal(after.unreadCount, f.conversation.unreadCount + 2);
   assert.equal(after.lastMessagePreview, f.conversation.lastMessagePreview);
 });
 material("03 channel-null legacy and channel-bound Conversations have independent counters", async f => {
@@ -204,4 +204,18 @@ material("14 mismatched Meta snapshot binding rejects before Message/counter/Eve
   }
   assert.equal(await f.counter(), BigInt("0")); assert.equal((await f.events()).length, 0);
   assert.equal(await db.message.count({ where: { conversationId: f.conversation.id } }), 0);
+});
+
+material("15 explicit read boundary and unread count agree on SQLite and PostgreSQL", async f => {
+  const { markConversationRead } = await import("./conversation-read.service");
+  const actor = await db.user.create({ data: { companyId: f.company.id, name: "Synthetic reader", role: "ADMIN", email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+  const first = await f.write(), at = new Date();
+  const later = await f.write();
+  const input = { session: { ...actor, role: "ADMIN" as const }, conversationId: f.conversation.id,
+    boundary: { sequence: BigInt(1), at } };
+  const read = await markConversationRead(db, input);
+  assert.equal(read.unreadCount, 1); assert((await db.message.findUniqueOrThrow({ where: { id: first.id } })).readAt);
+  assert.equal((await db.message.findUniqueOrThrow({ where: { id: later.id } })).readAt, null);
+  assert.equal((await markConversationRead(db, input)).unreadCount, 1);
+  assert.equal((await markConversationRead(db, { ...input, boundary: { sequence: BigInt(2), at: new Date() } })).unreadCount, 0);
 });
