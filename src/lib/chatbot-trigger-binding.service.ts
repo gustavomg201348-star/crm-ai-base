@@ -63,6 +63,7 @@ export async function mutateTriggerBinding(database: TriggerDatabase, scope: { c
   const fingerprint = triggerFingerprint({ companyId, actorUserId, input });
   try {
     return await db.$transaction(async tx => {
+      if (provider === "postgresql") await tx.$queryRaw`SELECT id FROM "Company" WHERE id=${companyId} FOR SHARE`;
       triggerRequire(await tx.user.findFirst({ where: { companyId, id: actorUserId, role: "ADMIN" }, select: { id: true } }), "FORBIDDEN", 403);
       const prior = await tx.chatbotTriggerBindingEvent.findUnique({ where: { companyId_requestId: { companyId, requestId: input.requestId } } });
       if (prior) {

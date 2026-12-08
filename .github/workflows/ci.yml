@@ -260,6 +260,15 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
 
+      - name: Validate audited activation controls on disposable SQLite
+        shell: bash
+        run: |
+          export DATABASE_URL="file:${RUNNER_TEMP}/qevora-activation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.db"
+          npx prisma db push --schema prisma/schema.prisma --skip-generate
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-activation.test.ts src/lib/chatbot-activation-sqlite.integration.ts
+        env:
+          TMPDIR: ${{ runner.temp }}
+
       - name: Validate durable inbound event on disposable SQLite
         shell: bash
         run: |
@@ -616,6 +625,13 @@ jobs:
         env:
           CHATBOT_REPLY_TEST_DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_chatbot_test?schema=public
           CHATBOT_REPLY_POSTGRES_TEST: "1"
+
+      - name: Validate hierarchical activation, audit and pilot interlock on PostgreSQL
+        run: |
+          echo 'CREATE DATABASE qevora_activation_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_activation_test?schema=public
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-activation.test.ts src/lib/chatbot-activation-postgres.integration.ts
 
       - name: Create dedicated disposable shared authority database
         run: echo 'CREATE DATABASE qevora_authority_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma

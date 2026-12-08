@@ -8,6 +8,7 @@ async function main() {
   const { prisma: db } = await import("./db");
   const { campaignAnalytics } = await import("./campaign-analytics.service");
   const { analyticsFilters } = await import("./campaign-analytics-policy");
+  const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
   const security = await import("./meta-inbound-provenance");
   const { persistInboundMessage } = await import("./meta-reply-ingestion");
   await import("./inbound-message");
@@ -576,9 +577,12 @@ async function main() {
         const f = await fixture(),
           r = await recipient(f);
         await reply(f, r);
+        await setCltCompanyEnabled({ db, provider: "postgresql" }, {
+          companyId: f.company.id, actorUserId: f.user.id, enabled,
+        });
         await db.company.update({
           where: { id: f.company.id },
-          data: { cltChatbotEnabled: enabled, cltCheckAutoReplyEnabled: fixed },
+          data: { cltCheckAutoReplyEnabled: fixed },
         });
         const before = {
           messages: await db.message.count({

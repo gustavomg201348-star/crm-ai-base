@@ -135,7 +135,9 @@ export async function DELETE(
     if (!canManageTeamIdentity(session, current)) return publicErrorResponse({ code: "USER_PERMISSION_DENIED", status: 403 });
     if (await prisma.chatbotTriggerBinding.findFirst({ where: { companyId: session.companyId,
       OR: [{ createdByUserId: id }, { updatedByUserId: id }] }, select: { id: true } }) ||
-      await prisma.chatbotTriggerBindingEvent.findFirst({ where: { companyId: session.companyId, actorUserId: id }, select: { id: true } })) {
+      await prisma.chatbotTriggerBindingEvent.findFirst({ where: { companyId: session.companyId, actorUserId: id }, select: { id: true } }) ||
+      await prisma.chatbotActivationControl.findFirst({ where: { companyId: session.companyId, authorizedByUserId: id }, select: { id: true } }) ||
+      await prisma.chatbotActivationEvent.findFirst({ where: { companyId: session.companyId, actorUserId: id }, select: { id: true } })) {
       return NextResponse.json({ error: "USER_HAS_PROTECTED_CHATBOT_HISTORY",
         message: "Este usuario possui historico protegido de vinculacoes do chatbot e nao pode ser excluido." }, { status: 409 });
     }

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { cltAuthorityDatabase } from "@/lib/chatbot-clt-runtime";
 import { setCltCompanyEnabled } from "@/lib/chatbot-clt-company-control";
 import { safeLogError } from "@/lib/safe-logger";
+import { ChatbotActivationError } from "@/lib/chatbot-activation-contract";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,6 +36,8 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     safeLogError("http-api", error, { operation: "clt-company-chatbot-toggle" });
+    if (error instanceof ChatbotActivationError) return NextResponse.json({
+      error: "Nao foi possivel confirmar a alteracao.", code: error.code }, { status: error.status });
     return NextResponse.json({ error: "Nao foi possivel confirmar a alteracao." }, { status: 500 });
   }
 }

@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { canonicalChatbotValue } from "./chatbot-canonical";
 import type { ChatbotDefinition } from "./chatbot-definition";
 import { triggerFingerprint, templateTriggerOptions } from "./chatbot-trigger-contract";
+import type { PrismaClient } from "@prisma/client";
 
 const url = new URL(process.env.DATABASE_URL ?? "");
 assert.equal(url.protocol, "postgresql:");
@@ -36,6 +37,10 @@ async function main() {
   const { commercialMetaCallback } = await import("./chatbot-commercial-receipt");
   const { createSandboxReceiptVerifier } = await import("./chatbot-sandbox-receipt");
   const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
+  const { mutateChatbotActivation } = await import("./chatbot-activation.service");
+  // This database is guarded above and disposable. Production has no API/env release path.
+  assert.equal((await db.$queryRaw<Array<{released:boolean}>>`SELECT qevora_chatbot_pilot_released() AS released`)[0].released, false);
+  await db.$executeRawUnsafe("CREATE OR REPLACE FUNCTION qevora_chatbot_pilot_released() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$");
   const { createOutboundOperationService } = await import("./outbound-operation.service");
   const { assignConversationToUser, maybeAutoAssignConversation, unassignConversation } = await import("./lead-assignment");
   const { updateConversationStatus } = await import("./conversation-status.service");
@@ -72,8 +77,8 @@ async function main() {
     assert.equal(company.genericChatbotCommercialEnabled, false);
     const admin = await db.user.create({ data: { companyId: company.id, role: "ADMIN", name: "Synthetic admin",
       email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
-    if (enabled) await db.company.update({ where: { id: company.id }, data: { genericChatbotCommercialEnabled: true,
-      genericChatbotCommercialAuthorizedAt: new Date(Date.now() - 120_000), genericChatbotCommercialAuthorizedByUserId: admin.id } });
+    if (enabled) await mutateChatbotActivation(provider, { companyId:company.id, actorUserId:admin.id }, {
+      scope:"COMMERCIAL", enabled:true, confirmed:true, expectedRevision:0, requestId:randomUUID() });
     const phone = "5547999999999";
     const contact = await db.contact.create({ data: { companyId: company.id, name: "Synthetic", phone, normalizedPhone: phone } });
     const channel = await db.channel.create({ data: { companyId: company.id, provider: "meta", type: "whatsapp", name: "Synthetic",
@@ -87,10 +92,17 @@ async function main() {
       companyId: company.id, name: "Synthetic flow", isActive: false } });
     const version = await db.chatbotFlowVersion.create({ data: { companyId: company.id, flowId: flow.id, status: "PUBLISHED",
       definition: canonicalChatbotValue(definition), publishedAt: new Date(), number: 1 } });
+    await db.chatbotFlow.update({ where:{id:flow.id}, data:{publishedVersionId:version.id} });
     await mutateTriggerBinding(provider, { companyId: company.id, actorUserId: admin.id }, {
       action: "CREATE", requestId: randomUUID(), expectedRevision: 0, campaignId: campaign.id, flowId: flow.id, flowVersionId: version.id,
       buttonIndex: 0, templateFingerprint: templateTriggerOptions(template).fingerprint
     });
+    if (enabled) {
+      const actor={companyId:company.id,actorUserId:admin.id};
+      await mutateChatbotActivation(provider,actor,{scope:"FLOW",targetId:flow.id,enabled:true,confirmed:true,expectedRevision:0,requestId:randomUUID()});
+      const binding=await db.chatbotTriggerBinding.findFirstOrThrow({where:{companyId:company.id,campaignId:campaign.id}});
+      await mutateChatbotActivation(provider,actor,{scope:"BINDING",targetId:binding.id,enabled:true,confirmed:true,expectedRevision:0,requestId:randomUUID()});
+    }
     if (legacyConflict) {
       const scope = { companyId: company.id, actorUserId: admin.id, campaignId: campaign.id };
       await configureCltCampaign(db, { ...scope, buttonTitle: title });
@@ -274,6 +286,9 @@ async function main() {
     await mutateTriggerBinding(provider, { companyId: f.company.id, actorUserId: f.admin.id }, { action: "CREATE",
       requestId: randomUUID(), expectedRevision: 0, campaignId: nextCampaign.id, flowId: f.version.flowId, flowVersionId: f.version.id,
       buttonIndex: 0, templateFingerprint: templateTriggerOptions(f.template).fingerprint });
+    const nextBinding = await db.chatbotTriggerBinding.findFirstOrThrow({ where: { companyId:f.company.id,campaignId:nextCampaign.id } });
+    await mutateChatbotActivation(provider,{companyId:f.company.id,actorUserId:f.admin.id},{
+      scope:"BINDING",targetId:nextBinding.id,enabled:true,confirmed:true,expectedRevision:0,requestId:randomUUID()});
     const recipient = await db.campaignRecipient.create({ data: { campaignId: nextCampaign.id, contactId: f.contact.id, phone: f.phone } });
     await processCampaign(nextCampaign.id);
     const origin = await db.campaignRecipient.findUniqueOrThrow({ where: { id: recipient.id } });
@@ -301,6 +316,171 @@ async function main() {
       flowVersionId: session.flowVersionId, sessionId: session.id },
       toggle: (enabled: boolean) => setCltCompanyEnabled(provider, { companyId: f.company.id, actorUserId: f.admin.id, enabled }) };
   }
+
+  async function control(f: Awaited<ReturnType<typeof dispatchFixture>>, scope: "COMMERCIAL" | "FLOW" | "BINDING", enabled: boolean) {
+    const binding = await db.chatbotTriggerBinding.findFirstOrThrow({ where:{ companyId:f.company.id,campaignId:f.campaign.id } });
+    const targetId = scope==="FLOW" ? f.version.flowId : scope==="BINDING" ? binding.id : undefined;
+    const revision = scope==="COMMERCIAL" ? (await db.company.findUniqueOrThrow({where:{id:f.company.id}})).chatbotControlRevision :
+      (await db.chatbotActivationControl.findFirstOrThrow({where:{companyId:f.company.id,scope,
+        ...(scope==="FLOW"?{flowId:targetId}:{bindingId:targetId})}})).revision;
+    return mutateChatbotActivation(provider,{companyId:f.company.id,actorUserId:f.admin.id},{
+      scope,enabled,confirmed:enabled,expectedRevision:revision,requestId:randomUUID(),...(targetId?{targetId}:{})});
+  }
+  test("the sealed pilot independently denies authority writes and new dispatch",async()=>{
+    const f=await fixture("Conferir");
+    await db.conversation.update({where:{id:f.scope.conversationId},data:{aiPaused:true}});
+    await f.click();
+    assert.equal(await f.session(),null);
+    await db.conversation.update({where:{id:f.scope.conversationId},data:{aiPaused:false}});
+    const inbound=await db.conversationInboundEvent.findFirstOrThrow({where:f.scope,include:{message:true}});
+    const correlation=await db.chatbotReplyCorrelation.findFirstOrThrow({where:{...f.scope,inboundMessageId:inbound.messageId}});
+    const {authorityStorage}=await import("./conversation-authority-storage");
+    const {resolveCommercialChatbotAdmission}=await import("./chatbot-generic-commercial-admission");
+    const {PrismaClient}=await import("@prisma/client");
+    const peer=new PrismaClient({log:[]});
+    let armed=true,checked=false;
+    db.$use(async(params,next)=>{
+      if(armed && params.model==="ConversationAuthority" && params.action==="updateMany" &&
+        params.args.where?.companyId===f.company.id && params.args.data?.state==="CHATBOT") {
+        armed=false;checked=true;
+        await peer.$executeRawUnsafe("CREATE OR REPLACE FUNCTION qevora_chatbot_pilot_released() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT false $$");
+      }
+      return next(params);
+    });
+    try {
+      await assert.rejects(authorityStorage(provider).transaction(async tx=>{
+        const admission=await resolveCommercialChatbotAdmission(tx,{message:inbound.message,correlationId:correlation.id,now:new Date()});
+        assert.equal(admission.outcome,"ELIGIBLE");
+        if(admission.outcome!=="ELIGIBLE") throw Error("Admission fixture invalid");
+        await store.admitCommercialInTransaction(tx,admission);
+      }),/ACTIVATION_EXECUTION_BLOCKED/);
+      assert.equal(checked,true);
+      assert.equal(await f.session(),null);
+      assert.equal((await f.operations()).length,0);
+      assert.equal(f.outgoing().length,1);
+    } finally {
+      armed=false;
+      await db.$executeRawUnsafe("CREATE OR REPLACE FUNCTION qevora_chatbot_pilot_released() RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT true $$");
+      await peer.$disconnect();
+    }
+  });
+  for (const scope of ["COMMERCIAL","FLOW","BINDING"] as const) test(scope+" revocation fences a reservation, retains scope and never revives session",async()=>{
+    const f=await dispatchFixture(), other=await dispatchFixture();
+    const claim=await store.reserve(f.engine);assert(claim);
+    await control(f,scope,false);
+    await assert.rejects(store.authorize(f.engine,claim.operationId,claim.token),/SESSION_NOT_ELIGIBLE/);
+    assert.equal((await f.session())?.status,"CLOSED");
+    assert.equal((await db.conversationAuthority.findUniqueOrThrow({where:{conversationId:f.scope.conversationId}})).state,"HUMAN_QUEUE");
+    assert((await f.operations()).every(row=>row.status==="CANCELED" && !row.activeSlot));
+    assert.equal((await other.session())?.status,"ACTIVE");
+    const otherClaim=await store.reserve(other.engine);assert(otherClaim);
+    await db.campaign.update({where:{id:f.campaign.id},data:{status:"SENDING"}});
+    await control(f,scope,true);
+    assert.equal((await store.recover(f.engine)).status,"CLOSED");
+    assert.equal(f.outgoing().length,1);
+    // Retire the unaffected synthetic session after proving isolation; later drains share this database.
+    await store.close(other.engine,(await other.session())!.revision);
+  });
+  test("flow revocation keeps UNKNOWN and its slot; authenticated late receipt is ledger-only",async()=>{
+    const f=await dispatchFixture();
+    const claim=await store.reserve(f.engine);assert(claim);
+    await store.authorize(f.engine,claim.operationId,claim.token);
+    await store.finishCommercial(f.engine,claim.operationId,claim.token,{status:"UNKNOWN"});
+    await control(f,"FLOW",false);
+    const uncertain=await db.outboundOperation.findUniqueOrThrow({where:{id:claim.operationId}});
+    assert.equal(uncertain.status,"UNKNOWN");assert(uncertain.activeSlot);
+    assert.equal((await f.session())?.status,"CLOSED");
+    await f.post({statuses:[{id:"wamid.fixture."+randomUUID(),status:"delivered",recipient_id:f.phone,
+      biz_opaque_callback_data:commercialMetaCallback(claim.operationId,claim.token)}]});
+    const reconciled=await db.outboundOperation.findUniqueOrThrow({where:{id:claim.operationId}});
+    assert.equal(reconciled.status,"SENT");assert.equal(reconciled.activeSlot,null);
+    assert.equal((await f.session())?.status,"CLOSED");
+    assert.equal((await f.session())?.semanticRevision,0);
+    assert.equal(f.outgoing().length,1);
+  });
+  test("revoked activation retires pending HANDOFF without automatic distribution",async()=>{
+    const f=await pendingHandoff();
+    const flow=await db.chatbotActivationControl.findUniqueOrThrow({where:{companyId_flowId:{
+      companyId:f.company.id,flowId:f.version.flowId}}});
+    await mutateChatbotActivation(provider,{companyId:f.company.id,actorUserId:f.admin.id},{
+      scope:"FLOW",targetId:flow.flowId,enabled:false,expectedRevision:flow.revision,requestId:randomUUID()});
+    await processDistribution();
+    assert.equal((await f.conversation()).agentId,null);
+    assert.equal((await f.intent()).status,"DEAD");
+    assert.equal(await f.autoAssignments(),0);
+  });
+  test("a crash after the durable fence is recovered by the existing drain, without new sends",async()=>{
+    const f=await dispatchFixture();
+    const claim=await store.reserve(f.engine);assert(claim);
+    let injected=false;
+    const fault=db.$extends({query:{$queryRaw:async({args,query})=>{
+      if(JSON.stringify(args).includes("qevora_chatbot_activation_allowed")) {
+        injected=true;throw new Error("SYNTHETIC_POST_FENCE_CLEANUP_FAILURE");
+      }
+      return query(args);
+    }}});
+    const flow=await db.chatbotActivationControl.findUniqueOrThrow({where:{companyId_flowId:{
+      companyId:f.company.id,flowId:f.version.flowId}}});
+    const receipt=await mutateChatbotActivation({db:fault as unknown as PrismaClient,provider:"postgresql"},
+      {companyId:f.company.id,actorUserId:f.admin.id},{scope:"FLOW",targetId:flow.flowId,enabled:false,
+        expectedRevision:flow.revision,requestId:randomUUID()});
+    assert.equal(injected,true);assert.equal(receipt.cleanupPending,true);
+    assert.equal((await f.session())?.status,"ACTIVE");
+    await assert.rejects(store.authorize(f.engine,claim.operationId,claim.token),/SESSION_NOT_ELIGIBLE/);
+    await drain(1);
+    assert.equal((await f.session())?.status,"CLOSED");
+    assert((await f.operations()).every(row=>row.status==="CANCELED" && !row.activeSlot));
+    assert.equal(f.outgoing().length,1);
+  });
+  test("a shutdown committed before HANDOFF prevents distribution at its Company fence",async()=>{
+    const f=await pendingHandoff(), gate=barrier();
+    let pending=true;
+    db.$use(async(params,next)=>{
+      const result=await next(params);
+      if(pending && params.model==="Company" && params.action==="update" && params.args.where?.id===f.company.id &&
+          params.args.data?.cltChatbotEnabled===false) {pending=false;await gate.wait();}
+      return result;
+    });
+    const shutdown=setCltCompanyEnabled(provider,{companyId:f.company.id,actorUserId:f.admin.id,enabled:false});
+    await Promise.race([gate.entered,shutdown.then(()=>{throw Error("Shutdown did not reach the barrier");})]);
+    const distribution=processDistribution();
+    gate.release();
+    await Promise.all([shutdown,distribution]);
+    assert.equal((await f.conversation()).agentId,null);
+    assert.equal(await f.autoAssignments(),0);
+    assert.equal((await f.intent()).status,"DEAD");
+  });
+  test("HANDOFF admitted before shutdown completes first; later shutdown preserves the human owner",async()=>{
+    const f=await pendingHandoff(), event=await f.intent(), gate=barrier();
+    let pending=true;
+    db.$use(async(params,next)=>{
+      const result=await next(params);
+      if(pending && params.model==="ChatbotEvent" && params.action==="findFirst" && params.args.where?.id===event.id) {
+        pending=false;await gate.wait();
+      }
+      return result;
+    });
+    const distribution=processDistribution();
+    await Promise.race([gate.entered,distribution.then(()=>{throw Error("HANDOFF did not reach the barrier");})]);
+    const {PrismaClient}=await import("@prisma/client");
+    const peerUrl=new URL(url);peerUrl.searchParams.set("application_name","qevora-activation-shutdown-fixture");
+    const peer=new PrismaClient({datasources:{db:{url:peerUrl.toString()}},log:[]});
+    const shutdown=setCltCompanyEnabled({db:peer,provider:"postgresql"},{companyId:f.company.id,actorUserId:f.admin.id,enabled:false});
+    try {
+      const deadline=Date.now()+750;
+      let blocked=false;
+      while(Date.now()<deadline && !blocked) {
+        const rows=await db.$queryRaw<Array<{count:bigint}>>`SELECT count(*) FROM pg_stat_activity
+          WHERE application_name='qevora-activation-shutdown-fixture' AND wait_event_type='Lock'`;
+        blocked=rows[0].count>BigInt(0);
+        if(!blocked) await new Promise(resolve=>setTimeout(resolve,5));
+      }
+      assert.equal(blocked,true,"shutdown must wait for the admitted HANDOFF transaction");
+    } finally {gate.release();await Promise.all([distribution,shutdown]);await peer.$disconnect();}
+    assert.equal((await f.conversation()).agentId,f.admin.id);
+    assert.equal((await f.authority()).state,"HUMAN");
+    assert.equal(await f.autoAssignments(),1);
+  });
 
   test("general stop before reservation cancels prepared commercial commands", async () => {
     const f = await dispatchFixture();
@@ -435,7 +615,7 @@ async function main() {
       const existing = await insert({ conversationId: sandboxConversation.id, channelId: sandbox.id, runtimeAdapter: discriminator,
         status: "CLOSED", closureReason: "CANCELED", endedAt: new Date(), semanticRevision: discriminator ? 0 : null,
         campaignId: null, campaignRecipientId: null, activeConversationId: null, commercialBindingEventId: null,
-        commercialInboundEventId: null, commercialAuthorizedAt: null });
+        commercialInboundEventId: null, commercialAuthorizedAt: null, commercialActivationEventId: null });
       await assert.rejects(db.chatbotSession.update({ where: { id: existing.id }, data: { runtimeAdapter: "GENERIC_COMMERCIAL_V1" } }),
         /GENERIC_SESSION_BINDING_IMMUTABLE/);
     }
@@ -451,11 +631,14 @@ async function main() {
     const bindingEvent = await db.chatbotTriggerBindingEvent.findFirstOrThrow({ where: { companyId: candidate.company.id,
       channelId: candidate.scope.channelId, campaignId: candidate.campaign.id } });
     const authorizedCompany = await db.company.findUniqueOrThrow({ where: { id: candidate.company.id } });
+    const approvedActivation = await db.chatbotActivationEvent.findFirstOrThrow({where:{
+      companyId:candidate.company.id,scope:"BINDING",kind:"CHANGE",desiredEnabled:true}});
     const incompatible = await db.chatbotFlowVersion.create({ data: { companyId: candidate.company.id, flowId: candidate.version.flowId,
       number: 2, definition: candidate.version.definition, status: "PUBLISHED", publishedAt: new Date() } });
     const evidence = { ...candidate.scope, contactId: candidate.contact.id, flowId: candidate.version.flowId,
       campaignId: candidate.campaign.id, campaignRecipientId: candidate.recipient.id,
       commercialBindingEventId: bindingEvent.id, commercialInboundEventId: inbound.id,
+      commercialActivationEventId: approvedActivation.id,
       commercialAuthorizedAt: authorizedCompany.genericChatbotCommercialAuthorizedAt, activeConversationId: candidate.scope.conversationId };
     await assert.rejects(insert({ ...evidence, flowVersionId: incompatible.id }),
       error => error instanceof Error && error.message.includes("GenericCommercial_session_binding_fkey"));

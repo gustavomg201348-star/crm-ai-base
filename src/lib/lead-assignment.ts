@@ -436,6 +436,8 @@ export async function maybeAutoAssignConversation({
   try {
     assigned = await storage.transaction(async tx => {
       if (!handoff) return assign(tx);
+      // Company shutdown and generic HANDOFF share a fence before conversation/authority locks.
+      if (database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "Company" WHERE id=${companyId} FOR SHARE`;
       const { eventId, channelId, sessionId } = handoff;
       const event = await tx.chatbotEvent.findFirst({ where: { id: eventId, companyId, channelId, sessionId,
         kind: commercialHandoffKind, status: "PENDING", session: {
