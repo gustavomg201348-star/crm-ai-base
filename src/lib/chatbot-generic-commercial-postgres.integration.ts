@@ -32,9 +32,13 @@ async function main() {
   const { configureCltCampaign, setCltCampaignEnabled } = await import("./chatbot-clt-admin-config");
   const { mutateTriggerBinding } = await import("./chatbot-trigger-binding.service");
   const { createCommercialChatbotRuntime } = await import("./chatbot-generic-commercial-runtime");
+  const { createCommercialChatbotSessionStore } = await import("./chatbot-generic-session-store");
+  const { commercialMetaCallback } = await import("./chatbot-commercial-receipt");
+  const { createSandboxReceiptVerifier } = await import("./chatbot-sandbox-receipt");
   const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
   const { createOutboundOperationService } = await import("./outbound-operation.service");
-  const { assignConversationToUser, maybeAutoAssignConversation } = await import("./lead-assignment");
+  const { assignConversationToUser, maybeAutoAssignConversation, unassignConversation } = await import("./lead-assignment");
+  const { updateConversationStatus } = await import("./conversation-status.service");
   const { cltBlocksAiSend, requireCltHumanSend } = await import("./chatbot-clt-outbound-policy");
   // Prime both imports as in the production-route CLT harness. Node 20/tsx
   // must share the private HMAC capability issuer with lazy persistence.
@@ -123,12 +127,378 @@ async function main() {
     return { company, admin, scope, contact, version, recipient, template, campaign, phone, post, click, reply, text, outgoing, operations, session };
   }
 
+  type Handoff = Parameters<typeof maybeAutoAssignConversation>[0];
+  const distributionWorker = (assign: (intent: Handoff) => Promise<unknown> = maybeAutoAssignConversation) =>
+    createCommercialChatbotRuntime(provider, undefined, assign);
+  const processDistribution = (assign?: (intent: Handoff) => Promise<unknown>) =>
+    distributionWorker(assign).drain(error => { throw error; });
+
   async function drain(times = 1) {
-    const runtime = createCommercialChatbotRuntime(provider, undefined, async scope => { distributed.push(scope.conversationId); });
+    const runtime = distributionWorker(async scope => {
+      distributed.push(scope.conversationId);
+      return maybeAutoAssignConversation(scope);
+    });
     const failures: unknown[] = [];
     for (let i = 0; i < times; i++) await runtime.drain(error => failures.push(error));
     if (failures.length) throw failures[0];
   }
+
+  async function pendingHandoff() {
+    const f = await fixture("Conferir");
+    await f.click();
+    await drain(2);
+    await f.reply("yes", f.outgoing().at(-1)!.id, "button");
+    await drain();
+    await f.text("1200");
+    const session = await f.session();
+    assert.equal(session?.closureReason, "HUMAN_HANDOFF");
+    const event = await db.chatbotEvent.findFirstOrThrow({ where: { sessionId: session!.id, kind: "GENERIC_COMMERCIAL_HANDOFF_V1" } });
+    assert.equal(event.status, "PENDING");
+    await db.leadAssignmentSetting.create({ data: { companyId: f.company.id, mode: "ROUND_ROBIN" } });
+    await db.userAvailability.create({ data: { companyId: f.company.id, userId: f.admin.id, status: "ONLINE" } });
+    const conversation = () => db.conversation.findUniqueOrThrow({ where: { id: f.scope.conversationId } });
+    const authority = () => db.conversationAuthority.findFirstOrThrow({ where: f.scope });
+    const intent = () => db.chatbotEvent.findUniqueOrThrow({ where: { id: event.id } });
+    const autoAssignments = () => db.leadAssignmentHistory.count({ where: { companyId: f.company.id,
+      conversationId: f.scope.conversationId, mode: "ROUND_ROBIN", action: "ASSIGNED" } });
+    return { ...f, conversation, authority, intent, autoAssignments };
+  }
+
+  test("handoff intent cannot assign a conversation reopened at a later generation", async () => {
+    const f = await pendingHandoff();
+    const released = await f.authority();
+    await assignConversationToUser({ ...f.scope, assignedToUserId: f.admin.id, assignedByUserId: f.admin.id });
+    // Reopening keeps any existing owner. Return the lead to the queue before closing.
+    await unassignConversation({ ...f.scope, assignedByUserId: f.admin.id });
+    await updateConversationStatus(provider, { ...f.scope, actorUserId: f.admin.id, status: "RESOLVED" });
+    await updateConversationStatus(provider, { ...f.scope, actorUserId: f.admin.id, status: "OPEN" });
+    assert.equal((await f.conversation()).agentId, null);
+    assert.equal((await f.authority()).state, "HUMAN_QUEUE");
+    assert((await f.authority()).generation > released.generation);
+    await processDistribution();
+    assert.equal((await f.conversation()).agentId, null, "old HANDOFF must not assign a reopened conversation");
+    assert.equal(await f.autoAssignments(), 0);
+    assert.equal((await f.intent()).status, "DEAD");
+    assert.equal((await f.intent()).errorCode, "STALE_HANDOFF");
+  });
+
+  function barrier() {
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    return { entered, enter, wait: () => { enter(); return held; }, release };
+  }
+
+  test("handoff is recovered after restart and two workers consume it with one assignment", async () => {
+    const f = await pendingHandoff();
+    const event = await f.intent();
+    const before = await f.authority();
+    const payload = JSON.parse(event.payload);
+    assert.equal(event.companyId, f.company.id);
+    assert.equal(event.channelId, f.scope.channelId);
+    assert.equal(event.sessionId, (await f.session())?.id);
+    assert.equal(payload.conversationId, f.scope.conversationId);
+    assert.equal(payload.generation, before.generation.toString());
+    assert.equal(payload.sequenceId, JSON.parse((await db.chatbotEvent.findUniqueOrThrow({
+      where: { id: payload.turnEventId }
+    })).payload).sequenceId);
+    const gate = barrier();
+    let queued = 0;
+    const assign = async (intent: Handoff) => {
+      if (intent.conversationId === f.scope.conversationId) {
+        queued++;
+        if (queued === 2) gate.release();
+        await gate.wait();
+      }
+      return maybeAutoAssignConversation(intent);
+    };
+    await Promise.all([processDistribution(assign), processDistribution(assign)]);
+    assert.equal(queued, 2);
+    assert.equal((await f.conversation()).agentId, f.admin.id);
+    assert.equal((await f.authority()).generation, before.generation + BigInt(1));
+    assert.equal((await f.intent()).status, "PROCESSED");
+    assert.equal(await f.autoAssignments(), 1);
+    // A fresh worker sees the committed result and has no assignment to repeat.
+    await processDistribution();
+    assert.equal(await f.autoAssignments(), 1);
+  });
+
+  test("handoff yields to human takeover committed while distribution is in its transaction", async () => {
+    const f = await pendingHandoff();
+    const event = await f.intent();
+    const human = await db.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic human",
+      email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+    const gate = barrier();
+    let pending = true;
+    db.$use(async (params, next) => {
+      const result = await next(params);
+      if (pending && params.model === "ChatbotEvent" && params.action === "findFirst" && params.args.where?.id === event.id) {
+        pending = false;
+        await gate.wait();
+      }
+      return result;
+    });
+    const draining = processDistribution();
+    try {
+      await Promise.race([gate.entered, draining.then(() => { throw Error("Distribution transaction did not reach the barrier"); })]);
+      await assignConversationToUser({ ...f.scope, assignedToUserId: human.id, assignedByUserId: human.id });
+    } finally {
+      gate.release();
+      await draining;
+    }
+    assert.equal((await f.conversation()).agentId, human.id);
+    assert.equal((await f.intent()).errorCode, "STALE_HANDOFF");
+    assert.equal(await f.autoAssignments(), 0);
+  });
+
+  test("legacy handoff intent without the release generation is retired", async () => {
+    const f = await pendingHandoff();
+    const event = await f.intent();
+    const sequence = JSON.parse(event.payload).sequenceId;
+    await db.chatbotEvent.update({ where: { id: event.id },
+      data: { payload: canonicalChatbotValue({ sequenceId: sequence }), fingerprint: triggerFingerprint(sequence) } });
+    await processDistribution();
+    assert.equal((await f.intent()).errorCode, "STALE_HANDOFF");
+    assert.equal((await f.conversation()).agentId, null);
+    assert.equal(await f.autoAssignments(), 0);
+  });
+
+  test("new commercial session invalidates an older pending handoff", async () => {
+    const f = await pendingHandoff();
+    const before = await f.authority();
+    await db.conversation.update({ where: { id: f.scope.conversationId }, data: { aiPaused: false } });
+    const nextCampaign = await db.campaign.create({ data: { companyId: f.company.id, channelId: f.scope.channelId,
+      createdById: f.admin.id, name: "Synthetic new campaign", message: "Synthetic", messageType: "TEMPLATE",
+      templateName: f.campaign.templateName, templateLanguage: f.campaign.templateLanguage, total: 1 } });
+    await mutateTriggerBinding(provider, { companyId: f.company.id, actorUserId: f.admin.id }, { action: "CREATE",
+      requestId: randomUUID(), expectedRevision: 0, campaignId: nextCampaign.id, flowId: f.version.flowId, flowVersionId: f.version.id,
+      buttonIndex: 0, templateFingerprint: templateTriggerOptions(f.template).fingerprint });
+    const recipient = await db.campaignRecipient.create({ data: { campaignId: nextCampaign.id, contactId: f.contact.id, phone: f.phone } });
+    await processCampaign(nextCampaign.id);
+    const origin = await db.campaignRecipient.findUniqueOrThrow({ where: { id: recipient.id } });
+    assert.equal(origin.conversationId, f.scope.conversationId);
+    assert(origin.providerMessageId);
+    await f.post({ messages: [{ id: "wamid.in." + randomUUID(), from: f.phone, timestamp: String(Math.floor(Date.now() / 1000)),
+      type: "button", context: { id: origin.providerMessageId }, button: { payload: "CONFERIR", text: "Conferir" } }] });
+    const next = await db.chatbotSession.findFirstOrThrow({ where: { ...f.scope, campaignId: nextCampaign.id, status: "ACTIVE" } });
+    await processDistribution();
+    assert.equal((await f.authority()).state, "CHATBOT");
+    assert((await f.authority()).generation > before.generation);
+    assert.equal((await f.intent()).errorCode, "STALE_HANDOFF");
+    assert.equal((await f.conversation()).agentId, null);
+    assert.equal(await f.autoAssignments(), 0);
+    assert.equal((await db.chatbotSession.findUniqueOrThrow({ where: { id: next.id } })).status, "ACTIVE");
+  });
+
+  const store = createCommercialChatbotSessionStore(provider);
+  async function dispatchFixture() {
+    const f = await fixture("Conferir");
+    await f.click();
+    const session = (await f.session())!;
+    assert.equal(session.status, "ACTIVE");
+    return { ...f, engine: { ...f.scope, contactId: f.contact.id, flowId: session.flowId,
+      flowVersionId: session.flowVersionId, sessionId: session.id },
+      toggle: (enabled: boolean) => setCltCompanyEnabled(provider, { companyId: f.company.id, actorUserId: f.admin.id, enabled }) };
+  }
+
+  test("general stop before reservation cancels prepared commercial commands", async () => {
+    const f = await dispatchFixture();
+    assert((await f.operations()).every(row => row.status === "PREPARED"));
+    await f.toggle(false);
+    await assert.rejects(store.reserve(f.engine), /SESSION_NOT_ELIGIBLE/);
+    await f.toggle(true);
+    await assert.rejects(store.reserve(f.engine), /SESSION_NOT_ELIGIBLE/);
+    await drain(2);
+    assert((await f.operations()).every(row => row.status === "CANCELED" && !row.activeSlot));
+    assert.equal((await f.session())?.closureReason, "CANCELED");
+    assert.equal(f.outgoing().length, 1);
+    assert.equal((await db.company.findUniqueOrThrow({ where: { id: f.company.id } })).genericChatbotCommercialEnabled, false);
+  });
+
+  test("general stop after reservation revokes the token before authorization", async () => {
+    const f = await dispatchFixture();
+    const reserved = await store.reserve(f.engine);
+    assert(reserved);
+    assert.equal((await f.operations()).find(row => row.id === reserved.operationId)?.status, "RESERVED");
+    await f.toggle(false);
+    await assert.rejects(store.authorize(f.engine, reserved.operationId, reserved.token), /SESSION_NOT_ELIGIBLE/);
+    const canceled = (await f.operations()).find(row => row.id === reserved.operationId)!;
+    assert.equal(canceled.status, "CANCELED");
+    assert.equal(canceled.reservationToken, null);
+    assert.equal(canceled.dispatchDeadline, null);
+    assert.equal(f.outgoing().length, 1);
+  });
+
+  test("general stop holding the company lock fences concurrent authorization", async () => {
+    const f = await dispatchFixture();
+    const reserved = await store.reserve(f.engine);
+    assert(reserved);
+    const gate = barrier();
+    let blocked = false;
+    db.$use(async (params, next) => {
+      const result = await next(params);
+      if (!blocked && params.model === "Company" && params.action === "update" &&
+          params.args.where?.id === f.company.id && params.args.data?.cltChatbotEnabled === false) {
+        blocked = true;
+        await gate.wait();
+      }
+      return result;
+    });
+    const stopping = f.toggle(false);
+    let authorization: Promise<void> | undefined;
+    try {
+      await Promise.race([gate.entered, stopping.then(() => { throw Error("Disable transaction did not reach the barrier"); })]);
+      authorization = assert.rejects(store.authorize(f.engine, reserved.operationId, reserved.token), /SESSION_NOT_ELIGIBLE/);
+    } finally {
+      gate.release();
+      await stopping;
+      await authorization;
+    }
+    assert((await f.operations()).every(row => row.status === "CANCELED"));
+    assert.equal(f.outgoing().length, 1);
+  });
+
+  test("general stop after authorization retains UNKNOWN for signed reconciliation without restarting automation", async () => {
+    const f = await dispatchFixture();
+    const reserved = await store.reserve(f.engine);
+    assert(reserved);
+    const permit = await store.authorize(f.engine, reserved.operationId, reserved.token);
+    assert.equal(permit.commercialExecutionAllowed, true);
+    const authorized = (await f.operations()).find(row => row.id === permit.operationId)!;
+    assert.equal(authorized.status, "DISPATCHING");
+    await f.toggle(false);
+    assert.deepEqual((await f.operations()).find(row => row.id === permit.operationId), authorized);
+    await store.finishCommercial(f.engine, permit.operationId, permit.token, { status: "UNKNOWN" });
+    const providerMessageId = "wamid.synthetic." + randomUUID();
+    await assert.rejects(store.finishCommercial(f.engine, permit.operationId, permit.token,
+      { status: "SENT", providerMessageId }), /RECEIPT_BINDING_MISMATCH/);
+    await f.post({ statuses: [{ id: providerMessageId, status: "read", recipient_id: f.phone,
+      biz_opaque_callback_data: commercialMetaCallback(permit.operationId, permit.token) }] });
+    await f.toggle(true);
+    await drain(2);
+    assert.deepEqual((await f.operations()).map(row => row.status).sort(), ["CANCELED", "SENT"]);
+    const receipt = await db.message.findFirstOrThrow({ where: { conversationId: f.scope.conversationId, providerMessageId } });
+    assert.equal(receipt.status, "read");
+    assert.equal((await f.session())?.status, "CLOSED");
+    assert.equal(f.outgoing().length, 1);
+  });
+
+  test("general stop during simulated transport keeps the committed permit and accepts only the late receipt", async () => {
+    const f = await dispatchFixture();
+    const gate = barrier();
+    inFlight = gate.wait;
+    const sending = drain();
+    try {
+      await Promise.race([gate.entered, sending.then(() => { throw Error("Transport did not reach the barrier"); })]);
+      const committed = (await f.operations()).find(row => row.status === "DISPATCHING")!;
+      assert(committed.reservationToken && committed.dispatchDeadline);
+      await f.toggle(false);
+      assert.deepEqual((await f.operations()).find(row => row.id === committed.id), committed);
+      await assert.rejects(store.reserve(f.engine), /SESSION_NOT_ELIGIBLE/);
+      await f.toggle(true);
+    } finally {
+      inFlight = undefined;
+      gate.release();
+      await sending;
+    }
+    await drain(2);
+    assert.equal(f.outgoing().length, 2);
+    assert.deepEqual((await f.operations()).map(row => row.status).sort(), ["CANCELED", "SENT"]);
+    assert.equal((await f.session())?.status, "CLOSED");
+    assert.equal((await db.conversationAuthority.findFirstOrThrow({ where: f.scope })).state, "HUMAN_QUEUE");
+  });
+
+  test("commercial migration rejects invalid tenant, channel, epoch, discriminators, version and evidence", async () => {
+    const f = await dispatchFixture();
+    const session = (await f.session())!;
+    const other = await fixture("Verificar");
+    const otherCompany = await db.company.findUniqueOrThrow({ where: { id: other.company.id } });
+    const sandbox = await db.channel.create({ data: { companyId: f.company.id, name: "Synthetic sandbox", provider: "sandbox" } });
+    const insert = (overrides: Partial<typeof session> = {}) => db.chatbotSession.create({ data: { ...session,
+      id: randomUUID(), ...overrides } });
+    await assert.rejects(db.company.update({ where: { id: f.company.id }, data: {
+      genericChatbotCommercialAuthorizedAt: new Date(), genericChatbotCommercialAuthorizedByUserId: other.admin.id
+    } }), /GENERIC_COMMERCIAL_INVALID_AUTHORIZATION/);
+    await assert.rejects(insert({ companyId: other.company.id, commercialAuthorizedAt: otherCompany.genericChatbotCommercialAuthorizedAt }),
+      /GENERIC_COMMERCIAL_CHANNEL_REQUIRED/);
+    await assert.rejects(insert({ channelId: sandbox.id }), /GENERIC_COMMERCIAL_CHANNEL_REQUIRED/);
+    await assert.rejects(insert({ commercialAuthorizedAt: new Date(session.commercialAuthorizedAt!.getTime() - 1) }),
+      /GENERIC_COMMERCIAL_GATE_CLOSED/);
+    for (const discriminator of [null, "GENERIC_ISOLATED_V1"]) {
+      await assert.rejects(db.chatbotSession.update({ where: { id: session.id }, data: { runtimeAdapter: discriminator } }),
+        /GENERIC_SESSION_(?:BINDING_IMMUTABLE|SANDBOX_REQUIRED)/);
+    }
+    const sandboxConversation = await db.conversation.create({ data: { channelId: sandbox.id, contactId: f.contact.id,
+      channel: "sandbox:" + sandbox.id } });
+    for (const discriminator of [null, "GENERIC_ISOLATED_V1"]) {
+      const existing = await insert({ conversationId: sandboxConversation.id, channelId: sandbox.id, runtimeAdapter: discriminator,
+        status: "CLOSED", closureReason: "CANCELED", endedAt: new Date(), semanticRevision: discriminator ? 0 : null,
+        campaignId: null, campaignRecipientId: null, activeConversationId: null, commercialBindingEventId: null,
+        commercialInboundEventId: null, commercialAuthorizedAt: null });
+      await assert.rejects(db.chatbotSession.update({ where: { id: existing.id }, data: { runtimeAdapter: "GENERIC_COMMERCIAL_V1" } }),
+        /GENERIC_SESSION_BINDING_IMMUTABLE/);
+    }
+    const draft = await db.chatbotFlowVersion.create({ data: { companyId: f.company.id, flowId: session.flowId,
+      number: 2, definition: f.version.definition, status: "DRAFT" } });
+    await assert.rejects(insert({ flowVersionId: draft.id }), /GENERIC_COMMERCIAL_AUTHENTICATED_ADMISSION_REQUIRED/);
+    // Keep the authenticated click unused so the binding FK is tested before any admission uniqueness conflict.
+    const candidate = await fixture("Conferir");
+    await db.conversation.update({ where: { id: candidate.scope.conversationId }, data: { aiPaused: true } });
+    await candidate.click();
+    assert.equal(await candidate.session(), null);
+    const inbound = await db.conversationInboundEvent.findFirstOrThrow({ where: candidate.scope });
+    const bindingEvent = await db.chatbotTriggerBindingEvent.findFirstOrThrow({ where: { companyId: candidate.company.id,
+      channelId: candidate.scope.channelId, campaignId: candidate.campaign.id } });
+    const authorizedCompany = await db.company.findUniqueOrThrow({ where: { id: candidate.company.id } });
+    const incompatible = await db.chatbotFlowVersion.create({ data: { companyId: candidate.company.id, flowId: candidate.version.flowId,
+      number: 2, definition: candidate.version.definition, status: "PUBLISHED", publishedAt: new Date() } });
+    const evidence = { ...candidate.scope, contactId: candidate.contact.id, flowId: candidate.version.flowId,
+      campaignId: candidate.campaign.id, campaignRecipientId: candidate.recipient.id,
+      commercialBindingEventId: bindingEvent.id, commercialInboundEventId: inbound.id,
+      commercialAuthorizedAt: authorizedCompany.genericChatbotCommercialAuthorizedAt, activeConversationId: candidate.scope.conversationId };
+    await assert.rejects(insert({ ...evidence, flowVersionId: incompatible.id }),
+      error => error instanceof Error && error.message.includes("GenericCommercial_session_binding_fkey"));
+    await candidate.text("authenticated non-template evidence");
+    const textEvidence = await db.conversationInboundEvent.findFirstOrThrow({ where: { ...candidate.scope,
+      message: { body: "authenticated non-template evidence" } } });
+    await assert.rejects(insert({ ...evidence, flowVersionId: candidate.version.id, commercialInboundEventId: textEvidence.id }), /GENERIC_COMMERCIAL_AUTHENTICATED_ADMISSION_REQUIRED/);
+    await assert.rejects(db.chatbotSession.update({ where: { id: session.id },
+      data: { commercialInboundEventId: textEvidence.id } }), /GENERIC_COMMERCIAL_ADMISSION_IMMUTABLE/);
+    const source = await db.message.findFirstOrThrow({ where: { conversationId: f.scope.conversationId, type: "template" } });
+    await assert.rejects(db.message.create({ data: { ...source, id: randomUUID(), genericTemplateSnapshot: "{}" } }),
+      /GENERIC_COMMERCIAL_TEMPLATE_OPERATION_REQUIRED/);
+    await f.toggle(false);
+    await assert.rejects(insert(), /GENERIC_COMMERCIAL_GATE_CLOSED/);
+  });
+
+  test("commercial outbound guard rejects wrong generation, closed sessions and synthetic receipts", async () => {
+    const f = await dispatchFixture();
+    const prepared = (await f.operations())[0];
+    assert(prepared);
+    const insert = () => db.outboundOperation.create({ data: { ...prepared, id: randomUUID(), logicalKey: "probe:" + randomUUID() } });
+    await assert.rejects(db.outboundOperation.create({ data: { ...prepared, id: randomUUID(), logicalKey: "probe:" + randomUUID(),
+      authorityGeneration: prepared.authorityGeneration + BigInt(1) } }), /GENERIC_COMMERCIAL_OUTBOUND_SESSION_REQUIRED/);
+    const reserved = await store.reserve(f.engine);
+    assert(reserved);
+    await store.authorize(f.engine, reserved.operationId, reserved.token);
+    const envelope = JSON.parse(prepared.payload);
+    const key = Buffer.alloc(32, 9);
+    const verifier = createSandboxReceiptVerifier(key);
+    const synthetic = canonicalChatbotValue({ ...f.scope, issuer: "SANDBOX_TEST_ADAPTER_V1", evidenceId: randomUUID(),
+      operationId: reserved.operationId, sessionId: f.engine.sessionId, sequenceId: envelope.command.sequenceId,
+      logicalKey: prepared.logicalKey, generation: prepared.authorityGeneration.toString(), token: reserved.token,
+      payloadFingerprint: prepared.fingerprint, observedAt: new Date().toISOString(),
+      status: "SENT", providerMessageId: "synthetic:07c" });
+    const proof = verifier.authenticate(synthetic, createHmac("sha256", key).update(synthetic).digest("hex"));
+    await assert.rejects(async () => store.finishCommercial(f.engine, reserved.operationId, reserved.token,
+      { status: "SENT", providerMessageId: "wamid.synthetic.rejected" }, proof as never), /AUTHENTICATED_COMMERCIAL_STATUS_REQUIRED/);
+    assert.throws(() => store.finishCommercial(f.engine, reserved.operationId, reserved.token,
+      { status: "SENT", providerMessageId: "synthetic:07c" }), /COMMERCIAL_RECEIPT_REQUIRED/);
+    await store.finishCommercial(f.engine, reserved.operationId, reserved.token, { status: "FAILED" });
+    assert.equal((await f.session())?.status, "CLOSED");
+    await assert.rejects(insert(), /GENERIC_COMMERCIAL_OUTBOUND_SESSION_REQUIRED/);
+  });
 
   test("gate default and legacy source leave commercial automation inert", async () => {
     const f = await fixture("Conferir", false);
@@ -163,7 +533,11 @@ async function main() {
       await drain();
       const followup = f.outgoing().at(-1)!;
       if (answer === "yes") await f.text("1200");
-      else await f.reply("value", followup.id, "list");
+      else {
+        await db.leadAssignmentSetting.create({ data: { companyId: f.company.id, mode: "ROUND_ROBIN" } });
+        await db.userAvailability.create({ data: { companyId: f.company.id, userId: f.admin.id, status: "ONLINE" } });
+        await f.reply("value", followup.id, "list");
+      }
       await drain(2);
       const terminal = await f.session();
       assert.equal(terminal?.status, "CLOSED");
@@ -171,6 +545,9 @@ async function main() {
       assert.equal((await db.conversationAuthority.findFirstOrThrow({ where: f.scope })).state, "HUMAN_QUEUE");
       assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: f.scope.conversationId } })).aiPaused, true);
       assert.equal(distributed.filter(id => id === f.scope.conversationId).length, answer === "yes" ? 1 : 0);
+      assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: f.scope.conversationId } })).agentId, null);
+      if (answer === "no") assert.equal(await db.chatbotEvent.count({ where: { sessionId: terminal!.id,
+        kind: "GENERIC_COMMERCIAL_HANDOFF_V1" } }), 0);
     });
   }
 

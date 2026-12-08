@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Prisma, type ChatbotEvent, type ChatbotSession, type OutboundOperation } from "@prisma/client";
+import { Prisma, type ChatbotEvent, type ChatbotSession, type ConversationAuthority, type OutboundOperation } from "@prisma/client";
 import { canonicalChatbotValue } from "./chatbot-canonical";
 import { ChatbotError, validateChatbotDefinition } from "./chatbot-definition";
 import { type EngineScope, type EngineState, type PromptDelivery } from "./chatbot-execution-engine";
@@ -25,6 +25,7 @@ export const commercialOutboundOrigin = "CHATBOT_GENERIC_COMMERCIAL";
 export const commercialAdapter = "GENERIC_COMMERCIAL_V1";
 const providerMessageIdPattern = /^wamid\.[a-zA-Z0-9_+/=.:-]{1,240}$/;
 const hash = (value: unknown) => chatbotSha256(canonicalChatbotValue(value));
+const releaseKey = (sessionId: string, generation: bigint) => "generic-release:" + hash([sessionId, generation.toString()]);
 type Start = Extract<TurnInput["inbound"], { kind: "START" }>;
 type Reply = Omit<Extract<TurnInput["inbound"], { kind: "META_REPLY" }>, "delivery" | "unquotedInputEvidence">;
 type Inbound = Start | Reply;
@@ -53,6 +54,24 @@ function recordOf(event: ChatbotEvent): TurnRecord {
   requireState(record.wire === 1 && Array.isArray(record.keys), "INVALID_STORED_TURN");
   return record;
 }
+export async function matchesCommercialHandoff(tx: AuthorityTx, event: ChatbotEvent, authority: ConversationAuthority) {
+  const { companyId, channelId, sessionId } = event;
+  const { conversationId, generation } = authority;
+  if (authority.state !== "HUMAN_QUEUE" || authority.ownerUserId || hash(event.payload) !== event.fingerprint) return false;
+  const intent = JSON.parse(event.payload) as {
+    conversationId: string; sequenceId: string; turnEventId: string; releaseEventId: string; generation: string;
+  } | null;
+  if (!intent || intent.conversationId !== conversationId || intent.generation !== generation.toString() ||
+      !intent.turnEventId || !intent.releaseEventId || !intent.sequenceId) return false;
+  const turn = await tx.chatbotEvent.findFirst({ where: { companyId, channelId, sessionId,
+    id: intent.turnEventId, kind, status: "PROCESSED" } });
+  if (!turn) return false;
+  const record = recordOf(turn);
+  return record.sequenceId === intent.sequenceId && record.finalization?.kind === "HANDOFF" &&
+    Boolean(await tx.authorityEvent.findFirst({ where: { companyId, channelId, conversationId, authorityId: authority.id,
+      id: intent.releaseEventId, logicalKey: releaseKey(sessionId, generation - BigInt(1)), kind: "TRANSITION", reason: "GENERIC_HANDOFF", fromState: "CHATBOT",
+      toState: "HUMAN_QUEUE", toOwnerUserId: null, toGeneration: generation }, select: { id: true } }));
+}
 function checkpoint(session: ChatbotSession): SessionCheckpoint {
   const saved = session.runtimeState ? JSON.parse(session.runtimeState) as SessionCheckpoint : null;
   requireState(saved?.wire === 1 && typeof saved.generation === "string", "INVALID_SESSION_CHECKPOINT");
@@ -78,10 +97,11 @@ function createChatbotSessionStore(database: AuthorityDatabase,
     if (row.state !== "CHATBOT" || row.generation.toString() !== checkpoint(session).generation) return;
     const actorUserId = commercial ? checkpoint(session).commercialActorUserId : sandbox?.actorUserId;
     requireState(actorUserId, "ACTOR_REQUIRED");
-    await authorityCore.transition({ ...ledgerScope(scope), actorUserId,
+    const event = await authorityCore.transition({ ...ledgerScope(scope), actorUserId,
       expectedGeneration: row.generation, state: "HUMAN_QUEUE", reason,
-      logicalKey: "generic-release:" + hash([scope.sessionId, row.generation.toString()]) })(tx);
+      logicalKey: releaseKey(scope.sessionId, row.generation) })(tx);
     await tx.conversation.update({ where: { id: scope.conversationId }, data: { aiPaused: true } });
+    return event;
   }
 
   async function locked(tx: AuthorityTx, scope: EngineScope) {
@@ -218,11 +238,16 @@ function createChatbotSessionStore(database: AuthorityDatabase,
     requireState(changed.count === 1, "SESSION_CAS_CONFLICT");
     await tx.chatbotEvent.update({ where: { id: event.id }, data: { status: "PROCESSED", processedAt: now,
       payload: canonicalChatbotValue({ ...record, finalization: committed.finalization }) } });
-    if (terminal) await release(tx, scope, session, committed.finalization?.kind === "HANDOFF" ? "GENERIC_HANDOFF" : "GENERIC_END");
-    if (commercial && committed.finalization?.kind === "HANDOFF") {
-      await tx.chatbotEvent.create({ data: { companyId: scope.companyId, channelId: scope.channelId, sessionId: scope.sessionId,
-        kind: commercialHandoffKind, idempotencyKey: "generic:handoff:" + hash(scope.sessionId), fingerprint: hash(record.sequenceId),
-        payload: canonicalChatbotValue({ sequenceId: record.sequenceId }), occurredAt: now } });
+    if (terminal) {
+      const handoff = committed.finalization?.kind === "HANDOFF";
+      const released = await release(tx, scope, session, handoff ? "GENERIC_HANDOFF" : "GENERIC_END");
+      if (commercial && handoff && released) {
+        const payload = canonicalChatbotValue({ conversationId: scope.conversationId, sequenceId: record.sequenceId,
+          turnEventId: event.id, releaseEventId: released.id, generation: released.toGeneration.toString() });
+        await tx.chatbotEvent.create({ data: { companyId: scope.companyId, channelId: scope.channelId, sessionId: scope.sessionId,
+          kind: commercialHandoffKind, idempotencyKey: "generic:handoff:" + hash(scope.sessionId),
+          fingerprint: hash(payload), payload, occurredAt: now } });
+      }
     }
     return status;
   }

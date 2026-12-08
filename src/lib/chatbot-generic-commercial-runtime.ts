@@ -12,6 +12,7 @@ import { ReplyEvidencePersistenceError } from "./meta-reply-ingestion";
 import { normalizeContactPhone } from "./contacts";
 import { readReplySnapshot } from "./meta-reply-snapshot";
 import { lockCltCompanyGate } from "./chatbot-clt-company-control";
+import type { maybeAutoAssignConversation } from "./lead-assignment";
 
 const activeSession = { runtimeAdapter: commercialAdapter, status: "ACTIVE" };
 const ignoredReply = new Set(["STALE_PROMPT_REPLY", "PROMPT_DELIVERY_REQUIRED", "PROMPT_CORRELATION_REQUIRED", "PROMPT_CORRELATION_MISMATCH",
@@ -20,7 +21,7 @@ const scopeFor = (session: ChatbotSession) => ({
   companyId: session.companyId, channelId: session.channelId, conversationId: session.conversationId, contactId: session.contactId,
   flowId: session.flowId, flowVersionId: session.flowVersionId, sessionId: session.id
 });
-type Handoff = (scope: { companyId: string; conversationId: string }) => Promise<unknown>;
+type Handoff = (scope: Required<Parameters<typeof maybeAutoAssignConversation>[0]>) => Promise<unknown>;
 
 export function createCommercialChatbotRuntime(database: AuthorityDatabase, transport = sendMetaChatbotMessage, onHandoff?: Handoff) {
   const { db } = database;
@@ -150,13 +151,12 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
     if (!onHandoff) return;
     const finalizations = await db.chatbotEvent.findMany({ where: { kind: commercialHandoffKind, status: "PENDING",
       session: { runtimeAdapter: commercialAdapter, status: "CLOSED", closureReason: "HUMAN_HANDOFF" } },
-      select: { id: true, companyId: true, session: { select: { conversationId: true } } },
+      select: { id: true, companyId: true, channelId: true, sessionId: true, session: { select: { conversationId: true } } },
       orderBy: { createdAt: "asc" }, take: 20 });
     for (const event of finalizations) {
       try {
-        await onHandoff({ companyId: event.companyId, conversationId: event.session.conversationId });
-        await db.chatbotEvent.updateMany({ where: { id: event.id, companyId: event.companyId, kind: commercialHandoffKind, status: "PENDING" },
-          data: { status: "PROCESSED", processedAt: now } });
+        await onHandoff({ companyId: event.companyId, conversationId: event.session.conversationId,
+          handoff: { eventId: event.id, channelId: event.channelId, sessionId: event.sessionId } });
       } catch (error) { reportError(error); }
     }
   }

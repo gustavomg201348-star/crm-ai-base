@@ -4,11 +4,12 @@ import { prisma } from "@/lib/db";
 import { randomUUID } from "node:crypto";
 import { authorityStorage, type AuthorityTx } from "./conversation-authority-storage";
 import { conversationAuthorityTransactionCore } from "./conversation-authority.service";
-import { requireAuthority } from "./conversation-authority-contract";
+import { AuthorityError, requireAuthority } from "./conversation-authority-contract";
+import { commercialAdapter, commercialHandoffKind, matchesCommercialHandoff } from "./chatbot-generic-session-store";
 
 const assignmentDatabase = () => ({ db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" as const : "sqlite" as const });
 async function synchronizeAssignmentAuthority(tx: AuthorityTx, companyId: string, conversationId: string,
-  ownerUserId: string | null, actorUserId: string | null | undefined, logicalKey: string) {
+  ownerUserId: string | null, actorUserId: string | null | undefined, logicalKey: string, expectedGeneration?: bigint) {
   // Legacy conversations stay legacy: assignment never creates an authority.
   const existing = await tx.conversationAuthority.findUnique({ where: { conversationId } });
   if (!existing) return;
@@ -22,7 +23,7 @@ async function synchronizeAssignmentAuthority(tx: AuthorityTx, companyId: string
   requireAuthority(actorUserId, "FORBIDDEN");
   await conversationAuthorityTransactionCore(database).transition({ ...scope, actorUserId, logicalKey,
     reason: ownerUserId === null ? "ASSIGNMENT_RETURN_TO_QUEUE" : "ASSIGNMENT_HUMAN_HANDOFF",
-    expectedGeneration: authority.generation, state: ownerUserId === null ? "HUMAN_QUEUE" : "HUMAN", ownerUserId })(tx);
+    expectedGeneration: expectedGeneration ?? authority.generation, state: ownerUserId === null ? "HUMAN_QUEUE" : "HUMAN", ownerUserId })(tx);
 }
 
 export type AssignmentMode = "CLAIM_FIRST" | "ROUND_ROBIN" | "ADMIN_MANUAL";
@@ -382,60 +383,90 @@ export async function unassignConversation({
 
 export async function maybeAutoAssignConversation({
   companyId,
-  conversationId
+  conversationId,
+  handoff
 }: {
   companyId: string;
   conversationId: string;
+  handoff?: { eventId: string; channelId: string; sessionId: string };
 }) {
-  const settings = await getLeadAssignmentSettings(companyId);
-  if (settings.mode !== "ROUND_ROBIN") return null;
+  if (!handoff && (await getLeadAssignmentSettings(companyId)).mode !== "ROUND_ROBIN") return null;
 
   const database = assignmentDatabase();
+  const storage = authorityStorage(database);
   const conflict = new Error("AUTO_ASSIGNMENT_CONFLICT");
+  const assign = async (tx: AuthorityTx, expectedGeneration?: bigint) => {
+    // Re-read mode, presence and capacity in the same serializable transaction as the assignment.
+    const current = await tx.leadAssignmentSetting.findUnique({ where: { companyId } });
+    if (current?.mode !== "ROUND_ROBIN") return null;
+    const existing = await tx.conversation.findFirst({
+      where: { id: conversationId, contact: { companyId }, status: { in: ["OPEN", "PENDING", "BOT"] } },
+      select: { id: true, agentId: true }
+    });
+    if (!existing || existing.agentId || await tx.conversationAuthority.findFirst({
+      where: { companyId, conversationId, state: "CHATBOT" }, select: { id: true }
+    })) return null;
+
+    const attendants = await listAttendants(companyId, tx);
+    const next = attendants
+      .filter(attendant => ["ADMIN", "SUPERVISOR", "AGENT"].includes(attendant.role))
+      // Explicit opt-out states never receive automatic work, even when onlineOnly is disabled.
+      .filter(attendant => !["PAUSED", "OFFLINE", "BUSY"].includes(attendant.availabilityStatus))
+      .filter(attendant => !current.onlineOnly || attendant.availabilityStatus === "ONLINE")
+      .filter(attendant => current.maxOpenPerAttendant === null || attendant.openConversations < current.maxOpenPerAttendant)
+      .sort((a, b) => a.openConversations - b.openConversations || a.name.localeCompare(b.name))[0];
+    if (!next) return null;
+    if (database.provider === "postgresql") {
+      await tx.$queryRaw`SELECT "userId" FROM "UserAvailability" WHERE "userId" = ${next.id} AND "companyId" = ${companyId} FOR SHARE`;
+    }
+    const presence = await tx.userAvailability.findFirst({ where: { companyId, userId: next.id, status: "ONLINE" }, select: { userId: true } });
+    if (!presence) return null;
+
+    await synchronizeAssignmentAuthority(tx, companyId, existing.id, next.id, next.id, "auto-assignment:" + randomUUID(), expectedGeneration);
+    const changed = await tx.conversation.updateMany({
+      where: { id: existing.id, contact: { companyId }, agentId: null },
+      data: { agentId: next.id, updatedAt: new Date() }
+    });
+    if (changed.count !== 1) throw conflict; // Roll back authority too if another owner won.
+    return mapConversation(await tx.conversation.findFirstOrThrow({
+      where: { id: existing.id, contact: { companyId } }, include: conversationInclude
+    }));
+  };
   let assigned: ReturnType<typeof mapConversation> | null;
   try {
-    assigned = await authorityStorage(database).transaction(async tx => {
-      // Re-read mode, presence and capacity in the same serializable transaction as the assignment.
-      const current = await tx.leadAssignmentSetting.findUnique({ where: { companyId } });
-      if (current?.mode !== "ROUND_ROBIN") return null;
-      const existing = await tx.conversation.findFirst({
-        where: { id: conversationId, contact: { companyId }, status: { in: ["OPEN", "PENDING", "BOT"] } },
-        select: { id: true, agentId: true }
+    assigned = await storage.transaction(async tx => {
+      if (!handoff) return assign(tx);
+      const { eventId, channelId, sessionId } = handoff;
+      const event = await tx.chatbotEvent.findFirst({ where: { id: eventId, companyId, channelId, sessionId,
+        kind: commercialHandoffKind, status: "PENDING", session: {
+          conversationId, runtimeAdapter: commercialAdapter, status: "CLOSED", closureReason: "HUMAN_HANDOFF"
+        } } });
+      if (!event) return null;
+      const scope = { companyId, channelId, conversationId };
+      // Match the conversation and authority lock order used by human commands and admission.
+      const conversation = await storage.lockConversation(tx, companyId, conversationId).catch(error => {
+        if (error instanceof AuthorityError && error.code === "INVALID_CONVERSATION_SCOPE") return null;
+        throw error;
       });
-      if (!existing || existing.agentId || await tx.conversationAuthority.findFirst({
-        where: { companyId, conversationId, state: "CHATBOT" }, select: { id: true }
-      })) return null;
-
-      const attendants = await listAttendants(companyId, tx);
-      const next = attendants
-        .filter(attendant => ["ADMIN", "SUPERVISOR", "AGENT"].includes(attendant.role))
-        // Explicit opt-out states never receive automatic work, even when onlineOnly is disabled.
-        .filter(attendant => !["PAUSED", "OFFLINE", "BUSY"].includes(attendant.availabilityStatus))
-        .filter(attendant => !current.onlineOnly || attendant.availabilityStatus === "ONLINE")
-        .filter(attendant => current.maxOpenPerAttendant === null || attendant.openConversations < current.maxOpenPerAttendant)
-        .sort((a, b) => a.openConversations - b.openConversations || a.name.localeCompare(b.name))[0];
-      if (!next) return null;
-      if (database.provider === "postgresql") {
-        await tx.$queryRaw`SELECT "userId" FROM "UserAvailability" WHERE "userId" = ${next.id} AND "companyId" = ${companyId} FOR SHARE`;
+      const authority = conversation?.channelId === channelId &&
+        await tx.conversationAuthority.findFirst({ where: scope, select: { id: true } }) ?
+        await storage.lock(tx, scope) : null;
+      if (!authority || conversation?.agentId || !await matchesCommercialHandoff(tx, event, authority)) {
+        await tx.chatbotEvent.update({ where: { id: event.id },
+          data: { status: "DEAD", errorCode: "STALE_HANDOFF", processedAt: await storage.now(tx) } });
+        return null;
       }
-      const presence = await tx.userAvailability.findFirst({ where: { companyId, userId: next.id, status: "ONLINE" }, select: { userId: true } });
-      if (!presence) return null;
-
-      await synchronizeAssignmentAuthority(tx, companyId, existing.id, next.id, next.id, "auto-assignment:" + randomUUID());
-      const changed = await tx.conversation.updateMany({
-        where: { id: existing.id, contact: { companyId }, agentId: null },
-        data: { agentId: next.id, updatedAt: new Date() }
-      });
-      if (changed.count !== 1) throw conflict; // Roll back authority too if another owner won.
-      return mapConversation(await tx.conversation.findFirstOrThrow({
-        where: { id: existing.id, contact: { companyId } }, include: conversationInclude
-      }));
+      const result = await assign(tx, authority.generation);
+      if (result) await tx.leadAssignmentHistory.create({ data: { companyId, conversationId,
+        assignedToUserId: result.agent!.id, mode: "ROUND_ROBIN", action: "ASSIGNED" } });
+      await tx.chatbotEvent.update({ where: { id: event.id }, data: { status: "PROCESSED", processedAt: await storage.now(tx) } });
+      return result;
     });
   } catch (error) {
     if (error === conflict) return null;
     throw error;
   }
-  if (assigned) await createAssignmentHistory({ companyId, conversationId, assignedToUserId: assigned.agent!.id,
+  if (assigned && !handoff) await createAssignmentHistory({ companyId, conversationId, assignedToUserId: assigned.agent!.id,
     mode: "ROUND_ROBIN", action: "ASSIGNED" });
   return assigned;
 }
