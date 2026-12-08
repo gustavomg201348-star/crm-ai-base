@@ -361,6 +361,7 @@ export async function processCampaign(campaignId: string) {
 
   let mediaId: string | null = null;
   let campaignTemplate: MetaTemplate | null = null;
+  let preparedTriggerTemplate: Parameters<typeof beginCltCampaignSend>[0]["preparedTemplate"];
   let campaignTemplateHeaderMedia: MetaTemplateHeaderMedia | null = null;
   let campaignTemplateHistoryMediaUrl: string | null = null;
   let campaignTemplateHeaderMimeType: string | null = null;
@@ -398,6 +399,7 @@ export async function processCampaign(campaignId: string) {
       }
 
       campaignTemplate = localTemplateContext.template;
+      preparedTriggerTemplate = { ...localTemplateContext.localTemplate, components: JSON.stringify(campaignTemplate.components) };
       // Imagem anexada na campanha continua exclusiva do envio de imagem;
       // templates usam primeiro a midia padrao local do proprio template.
       const headerImage = await resolveCampaignTemplateHeaderMedia({
@@ -479,7 +481,7 @@ export async function processCampaign(campaignId: string) {
         ? campaignTemplateHistoryMediaUrl
         : null;
       permit = await beginCltCampaignSend({ companyId: campaign.companyId, channelId: campaign.channelId,
-        campaignId: campaign.id, recipientId: recipient.id, contactId: recipient.contactId, destination: to });
+        campaignId: campaign.id, recipientId: recipient.id, contactId: recipient.contactId, destination: to, preparedTemplate: preparedTriggerTemplate });
       if (permit === undefined) continue; // Another worker is handling this campaign recipient.
       const metaResponse =
         campaign.messageType === "TEMPLATE" &&
@@ -547,7 +549,13 @@ export async function processCampaign(campaignId: string) {
                   buttons: extractTemplateButtons(campaignTemplate)
                 })
               : campaign.templateVariables,
-            providerMessageId
+            providerMessageId,
+            ...(permit?.commercialTemplate ? {
+              genericTemplateCompanyId: permit.companyId, genericTemplateChannelId: permit.channelId,
+              genericTemplateOperationId: permit.operationId, genericTemplateWabaId: permit.commercialTemplate.wabaId,
+              genericTemplateSnapshot: permit.commercialTemplate.genericTemplateSnapshot,
+              genericTemplateFingerprint: permit.commercialTemplate.genericTemplateFingerprint
+            } : {})
           }
         });
 

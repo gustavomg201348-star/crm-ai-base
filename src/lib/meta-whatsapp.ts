@@ -44,6 +44,7 @@ export type MetaWebhookMessage = {
 };
 
 export type MetaWebhookStatus = {
+  opaqueCallbackData?: string;
   phoneNumberId: string;
   messageId: string;
   status: string;
@@ -232,6 +233,7 @@ export function parseMetaWebhookStatuses(payload: unknown): MetaWebhookStatus[] 
                 id?: string;
                 status?: string;
                 recipient_id?: string;
+                biz_opaque_callback_data?: string;
                 errors?: Array<{ code?: number | string; title?: string; message?: string }>;
               }>;
             };
@@ -257,6 +259,7 @@ export function parseMetaWebhookStatuses(payload: unknown): MetaWebhookStatus[] 
           messageId: status.id,
           status: status.status,
           recipientId: status.recipient_id ?? null,
+          ...(typeof status.biz_opaque_callback_data === "string" && status.biz_opaque_callback_data.length <= 512 ? { opaqueCallbackData: status.biz_opaque_callback_data } : {}),
           errorCode: error?.code ? String(error.code) : null,
           errorMessage: error?.message ?? error?.title ?? null
         });

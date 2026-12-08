@@ -21,7 +21,7 @@ export function readCltEnrollment(db: Reader, { companyId, channelId, contactId 
 async function readCltSendState(db: Reader, { companyId, channelId, conversationId }: AuthorityScope) {
   const conversation = await db.conversation.findFirst({ where: { id: conversationId, channelId, contact: { companyId } },
     select: { contactId: true, agentId: true, aiPaused: true,
-      chatbotSessions: { where: { companyId, channelId, runtimeActorId: { not: null } }, take: 1, select: { id: true } },
+      chatbotSessions: { where: { companyId, channelId, OR: [{ runtimeActorId: { not: null } }, { runtimeAdapter: "GENERIC_COMMERCIAL_V1" }] }, take: 1, select: { id: true } },
       openCreditWhatsappMetas: { where: { companyId, channelId, state: "SENT" }, take: 1, select: { id: true } } } });
   if (!conversation) return null;
   const enrolled = Boolean(await readCltEnrollment(db, { companyId, channelId, contactId: conversation.contactId }));
@@ -29,7 +29,7 @@ async function readCltSendState(db: Reader, { companyId, channelId, conversation
   const authority = await db.conversationAuthority.findFirst({ where: { companyId, channelId, conversationId }, select: { state: true } });
   const chatbotOwns = authority?.state === "CHATBOT";
   const outstanding = !chatbotOwns && !!conversation.chatbotSessions.length && !!await db.outboundOperation.findFirst({
-    where: { companyId, channelId, conversationId, origin: "CHATBOT", status: { in: ["DISPATCHING", "UNKNOWN"] } },
+    where: { companyId, channelId, conversationId, origin: { in: ["CHATBOT", "CHATBOT_GENERIC_COMMERCIAL"] }, status: { in: ["DISPATCHING", "UNKNOWN"] } },
     select: { id: true }
   });
   return { conversation, authority, chatbotOwns, outstanding, enrolled };

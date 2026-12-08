@@ -19,7 +19,7 @@ export function createOutboundOperationService(database: AuthorityDatabase) {
     return { ...scope, id: input.operationId };
   }
   async function operation(tx: AuthorityTx, input: OperationInput) {
-    const row = await tx.outboundOperation.findFirst({ where: { ...selection(input), origin: { not: "CHATBOT_GENERIC" } } });
+    const row = await tx.outboundOperation.findFirst({ where: { ...selection(input), origin: { notIn: ["CHATBOT_GENERIC", "CHATBOT_GENERIC_COMMERCIAL"] } } });
     requireAuthority(row, "OPERATION_NOT_FOUND");
     return row;
   }

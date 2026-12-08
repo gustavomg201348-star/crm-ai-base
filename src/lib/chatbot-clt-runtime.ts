@@ -1,6 +1,9 @@
 import { prisma } from "./db";
 import { createCltSessionRuntime } from "./chatbot-clt-session-runtime";
 import { maybeAutoAssignConversation } from "./lead-assignment";
+import type { Message } from "@prisma/client";
+import type { AuthorityTx } from "./conversation-authority-storage";
+import { createCommercialChatbotRuntime } from "./chatbot-generic-commercial-runtime";
 import { safeLogWarn } from "./safe-logger";
 
 export const cltAuthorityDatabase = {
@@ -8,6 +11,12 @@ export const cltAuthorityDatabase = {
   provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" as const : "sqlite" as const,
 };
 export const cltChatbotRuntime = createCltSessionRuntime(cltAuthorityDatabase, undefined, maybeAutoAssignConversation);
+
+export const commercialChatbotRuntime = createCommercialChatbotRuntime(cltAuthorityDatabase, undefined, maybeAutoAssignConversation);
+
+export async function ingestVerifiedChatbots(tx: AuthorityTx, message: Message) {
+  return await cltChatbotRuntime.ingestVerified(tx, message) || await commercialChatbotRuntime.ingestVerified(tx, message);
+}
 
 let timer: ReturnType<typeof setInterval> | undefined;
 let running = false;
@@ -18,7 +27,10 @@ export function startCltChatbotWorker() {
   const tick = async () => {
     if (running) return;
     running = true;
-    try { await cltChatbotRuntime.drain(report); }
+    try {
+      await cltChatbotRuntime.drain(report).catch(report);
+      await commercialChatbotRuntime.drain(report);
+    }
     catch { report(); }
     finally { running = false; }
   };

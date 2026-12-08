@@ -53,7 +53,7 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
           toState: row.state, fromGeneration: BigInt("0"), toGeneration: BigInt("0"), toOwnerUserId: ownerUserId } });
       };
     }
-  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot: boolean | string = false, statusIntent = false) {
+  function transition(input: Transition, humanIntentFingerprint?: string, admitChatbot: boolean | string | { commercialSessionId: string } = false, statusIntent = false) {
     input = { ...input };
     const cmd = command(input); requireGeneration(input.expectedGeneration); if (!admitChatbot) requireAuthorityState(input.state);
     const ownerUserId = input.ownerUserId ?? null;
@@ -61,13 +61,13 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
     if (ownerUserId !== null) requireReference(ownerUserId);
     if (humanIntentFingerprint !== undefined) requireAuthority(/^[0-9a-f]{64}$/.test(humanIntentFingerprint), "INVALID_PAYLOAD");
     const fingerprint = humanIntentFingerprint ?? authorityFingerprint({ ...cmd, kind: "TRANSITION", expectedGeneration: input.expectedGeneration.toString(), state: input.state, ownerUserId,
-      ...(typeof admitChatbot === "string" ? { sessionId: admitChatbot } : {}) });
+      ...(typeof admitChatbot === "string" ? { sessionId: admitChatbot } : typeof admitChatbot === "object" ? admitChatbot : {}) });
     return async (tx: AuthorityTx) => {
       // Generic finalization and direct human takeover use the same conversation -> authority order.
       if (database.provider === "postgresql" && typeof admitChatbot !== "string") {
         await tx.$queryRaw`SELECT c.id FROM "Conversation" c WHERE c.id=${cmd.conversationId} AND c."channelId"=${cmd.channelId}
           AND EXISTS (SELECT 1 FROM "ChatbotSession" s WHERE s."conversationId"=c.id AND s."companyId"=${cmd.companyId}
-            AND s."channelId"=${cmd.channelId} AND s."runtimeAdapter"='GENERIC_ISOLATED_V1') FOR UPDATE OF c`;
+            AND s."channelId"=${cmd.channelId} AND s."runtimeAdapter" IN ('GENERIC_ISOLATED_V1','GENERIC_COMMERCIAL_V1')) FOR UPDATE OF c`;
       }
       if (typeof admitChatbot === "string") {
         requireAuthority(await lockCltCompanyGate(tx, database.provider, cmd.companyId), "CHATBOT_DISABLED");
@@ -102,6 +102,17 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
             channel: { companyId: cmd.companyId, provider: "sandbox" },
             version: { companyId: cmd.companyId, status: "PUBLISHED", publishedAt: { not: null } }
           }, select: { id: true } }), "AUTHORITY_DENIED");
+      } else if (typeof admitChatbot === "object") {
+        const now = await storage.now(tx);
+        requireAuthority(database.provider === "postgresql" && actor.role === "ADMIN" &&
+          row.state === "HUMAN_QUEUE" && row.ownerUserId === null &&
+          !await tx.outboundOperation.findFirst({ where: { activeSlot: row.id }, select: { id: true } }) &&
+          await tx.chatbotSession.findFirst({ where: { id: admitChatbot.commercialSessionId, ...authorityScope(cmd),
+            contactId: row.contactId, activeConversationId: cmd.conversationId, runtimeAdapter: "GENERIC_COMMERCIAL_V1",
+            status: "ACTIVE", expiresAt: { gt: now }, channel: { provider: "meta", type: "whatsapp" },
+            conversation: { agentId: null, aiPaused: false, status: { in: ["OPEN", "PENDING", "BOT"] } },
+            version: { status: "PUBLISHED", publishedAt: { not: null } }
+          }, select: { id: true } }), "AUTHORITY_DENIED");
       } else if (admitChatbot) {
         requireAuthority(administrative && row.state === "HUMAN_QUEUE" && row.ownerUserId === null &&
           await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
@@ -132,14 +143,14 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
           data: { status: "CANCELED", activeSlot: null, reservationToken: null, leaseUntil: null } });
         if (row.state === "CHATBOT") {
           const session = await tx.chatbotSession.findFirst({ where: { ...authorityScope(cmd), activeConversationId: cmd.conversationId,
-            OR: [{ runtimeActorId: { not: null } }, { runtimeAdapter: "GENERIC_ISOLATED_V1" }] } });
+            OR: [{ runtimeActorId: { not: null } }, { runtimeAdapter: { in: ["GENERIC_ISOLATED_V1", "GENERIC_COMMERCIAL_V1"] } }] } });
           if (session) {
             await tx.chatbotSession.update({ where: { id: session.id }, data: { status: "CLOSED", authority: "HUMAN",
-              closureReason: input.state === "HUMAN" || input.reason === "CLT_HANDOFF" ? "HUMAN_HANDOFF" : "CANCELED",
+              closureReason: input.state === "HUMAN" || ["CLT_HANDOFF", "GENERIC_COMMERCIAL_HANDOFF"].includes(input.reason) ? "HUMAN_HANDOFF" : "CANCELED",
               activeConversationId: null, endedAt: await storage.now(tx), revision: { increment: 1 } } });
             await tx.chatbotEvent.updateMany({ where: { sessionId: session.id, status: { in: ["PENDING", "ERROR", "PROCESSING"] } },
               data: { status: "DEAD", errorCode: "SESSION_CLOSED", leaseToken: null, leaseUntil: null } });
-            if (session.runtimeAdapter === "GENERIC_ISOLATED_V1") {
+            if (session.runtimeAdapter !== null) {
               await tx.conversation.updateMany({ where: { id: cmd.conversationId }, data: { aiPaused: true } });
             } else {
               await tx.conversation.updateMany({ where: { id: cmd.conversationId, status: "BOT" }, data: { status: "PENDING", aiPaused: true } });
@@ -178,6 +189,11 @@ export function conversationAuthorityTransactionCore(database: AuthorityDatabase
     changeConversationStatus: (input: Transition) => transition(input, undefined, false, true),
     admitVerifiedChatbot(input: Command & { expectedGeneration: bigint }) {
       return transition({ ...input, state: "CHATBOT", ownerUserId: null }, undefined, true);
+    },
+    // Transaction-local commercial admission also passes the PostgreSQL evidence guard.
+    admitCommercialChatbot(input: Command & { expectedGeneration: bigint; sessionId: string }) {
+      requireReference(input.sessionId);
+      return transition({ ...input, state: "CHATBOT", ownerUserId: null }, undefined, { commercialSessionId: input.sessionId });
     },
     // Internal sandbox exception; never exposed by the public service or an HTTP route.
     admitSandboxChatbot(input: Command & { expectedGeneration: bigint; sessionId: string }) {

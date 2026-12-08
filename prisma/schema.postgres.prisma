@@ -80,6 +80,8 @@ model ConversationInboundEvent {
 
   consumerAuthorizations OpenCreditConsumerAuthorization[] @relation("ConsumerAuthorizationEvidence")
   consumerAuthorizationEvents OpenCreditConsumerAuthorizationEvent[] @relation("ConsumerAuthorizationEventEvidence")
+  genericCommercialSessions ChatbotSession[] @relation("GenericCommercialInboundEvidence")
+  @@unique([companyId, channelId, conversationId, contactId, id], map: "GenericCommercial_inbound_scope_key")
   @@unique([id, companyId, contactId], map: "InboundEvent_id_company_contact_key")
   @@unique([messageId, conversationId], map: "InboundEvent_message_conversation_key")
   @@unique([conversationId, sequence], map: "InboundEvent_conversation_sequence_key")
@@ -143,6 +145,7 @@ model ManualTextSendIntent {
 
 model OutboundOperation {
   openCreditWhatsappHandoffs OpenCreditWhatsappHandoff[]
+  genericTemplateMessages Message[] @relation("GenericCommercialTemplateOperation")
   id                 String @id @default(cuid())
   companyId          String
   channelId          String
@@ -299,6 +302,8 @@ model ChatbotTriggerBindingEvent {
   campaign Campaign @relation(fields: [companyId, channelId, campaignId], references: [companyId, channelId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_campaign_fkey")
   version ChatbotFlowVersion @relation(fields: [companyId, flowId, flowVersionId], references: [companyId, flowId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_version_fkey")
   actor User @relation("TriggerBindingEventActor", fields: [companyId, actorUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction, map: "TriggerBindingEvent_actor_fkey")
+  genericCommercialSessions ChatbotSession[] @relation("GenericCommercialBindingEvidence")
+  @@unique([companyId, channelId, campaignId, flowId, flowVersionId, id], map: "GenericCommercial_binding_event_scope_key")
   @@unique([companyId, requestId], map: "TriggerBindingEvent_request_key")
   @@unique([companyId, bindingId, nextRevision], map: "TriggerBindingEvent_revision_key")
   @@index([companyId, bindingId, createdAt], map: "TriggerBindingEvent_history_idx")
@@ -376,6 +381,12 @@ model ChatbotSession {
   runtimeActorId       String?
   runtimeAdapter       String?
   semanticRevision     Int?
+  commercialBindingEventId String?
+  commercialInboundEventId String? @unique(map: "GenericCommercial_admission_once_key")
+  commercialAuthorizedAt DateTime?
+  commercialBindingEvent ChatbotTriggerBindingEvent? @relation("GenericCommercialBindingEvidence", fields: [companyId, channelId, campaignId, flowId, flowVersionId, commercialBindingEventId], references: [companyId, channelId, campaignId, flowId, flowVersionId, id], onDelete: Restrict, onUpdate: NoAction, map: "GenericCommercial_session_binding_fkey")
+  commercialInboundEvent ConversationInboundEvent? @relation("GenericCommercialInboundEvidence", fields: [companyId, channelId, conversationId, contactId, commercialInboundEventId], references: [companyId, channelId, conversationId, contactId, id], onDelete: Restrict, onUpdate: NoAction, map: "GenericCommercial_session_inbound_fkey")
+  @@index([companyId, channelId, campaignId, flowId, flowVersionId, commercialBindingEventId], map: "GenericCommercial_session_binding_idx")
   lastPromptKey        String?
   currentStepId        String
   status               String @default("ACTIVE")
@@ -399,6 +410,7 @@ model ChatbotSession {
   @@unique([companyId, channelId, id])
   @@index([companyId, conversationId, createdAt])
   @@index([companyId, channelId, campaignId, campaignRecipientId], map: "ChatbotSession_campaign_recipient_idx")
+  @@index([runtimeAdapter, status, expiresAt], map: "GenericCommercial_runtime_scan_idx")
   @@index([status, expiresAt])
 }
 
@@ -470,6 +482,10 @@ model Company {
   aiInstructions String?
   cltCheckAutoReplyEnabled Boolean?
   cltChatbotEnabled Boolean @default(false)
+  genericChatbotCommercialEnabled Boolean @default(false)
+  genericChatbotCommercialAuthorizedAt DateTime?
+  genericChatbotCommercialAuthorizedByUserId String?
+  @@index([id, genericChatbotCommercialAuthorizedByUserId], map: "GenericCommercial_company_authorizer_idx")
   createdAt     DateTime        @default(now())
   users         User[]
   contacts      Contact[]
@@ -1417,6 +1433,13 @@ model Message {
   templateName      String?
   templateLanguage  String?
   templateVariables String?
+  genericTemplateCompanyId String?
+  genericTemplateChannelId String?
+  genericTemplateWabaId String?
+  genericTemplateOperationId String? @unique(map: "GenericCommercial_template_operation_key")
+  genericTemplateFingerprint String?
+  genericTemplateSnapshot String?
+  genericTemplateOperation OutboundOperation? @relation("GenericCommercialTemplateOperation", fields: [genericTemplateCompanyId, genericTemplateChannelId, conversationId, genericTemplateOperationId], references: [companyId, channelId, conversationId, id], onDelete: Restrict, onUpdate: NoAction, map: "GenericCommercial_template_operation_fkey")
   status            String       @default("sent")
   providerMessageId String?
   replyToProviderMessageId String?

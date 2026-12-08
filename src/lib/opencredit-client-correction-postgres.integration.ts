@@ -92,6 +92,14 @@ test("upgrade pre-correction prefix to current chain preserves historical UPSERT
     for (const name of readdirSync("prisma/migrations")) if (!added.includes(name)) cpSync(join("prisma/migrations", name), join(temporary, "migrations", name), { recursive: true });
     const deploy = () => execFileSync(process.execPath, [resolve("node_modules/prisma/build/index.js"), "migrate", "deploy", "--schema", join(temporary, "schema.prisma")], { env: { ...process.env, DATABASE_URL: url.href }, stdio: "pipe", timeout: 120000 });
     deploy();
+    // The historical schema has no 07C template columns. The fixture needs
+    // only the Message ID from the authenticated write on that schema.
+    client.$use(async (params, next) => {
+      if (params.model === "Message" && params.action === "create") {
+        params.args.select = { id: true };
+      }
+      return next(params);
+    });
     const f = await fixture(client); process.env.PLATFORM_COMPANY_ID = f.platform.id; process.env.PLATFORM_ADMIN_EMAILS = f.actor.email;
     await service.grantOpenCreditConsumerAuthorizationFromInboundEvidence(client, f.input);
     await operation.prepareOpenCreditClientProfileOperation(client, { ...f.revokeInput, intentKey: randomUUID() });

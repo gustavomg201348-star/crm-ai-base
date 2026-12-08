@@ -122,7 +122,18 @@ test("writer inventory: exactly the two production ingress adapters use atomic p
     if (/\.message\.(?:create|createMany|upsert)\(/.test(source)) writes.push(normalized);
     if (normalized !== "lib/conversation-inbound-event.ts") assert.doesNotMatch(source, /\.conversationInboundEvent\.(?:create|createMany|update|updateMany|delete|deleteMany|upsert)\(/);
   }
-  assert.deepEqual(writes.sort(), ["lib/manual-text-delivery.ts", "app/api/conversations/[id]/messages/route.ts", "lib/campaigns.ts", "lib/chatbot-clt-session-runtime.ts", "lib/conversation-inbound-event.ts", "lib/conversation-message.service.ts", "lib/message-delivery.ts"].sort());
+  assert.deepEqual(writes.sort(), [
+    "app/api/conversations/[id]/messages/route.ts",
+    "lib/campaigns.ts",
+    "lib/chatbot-clt-session-runtime.ts",
+    "lib/chatbot-generic-session-store.ts",
+    "lib/conversation-inbound-event.ts",
+    "lib/conversation-message.service.ts",
+    "lib/manual-text-delivery.ts",
+    "lib/message-delivery.ts"
+  ]);
+  const genericStore = readFileSync("src/lib/chatbot-generic-session-store.ts", "utf8");
+  assert.match(genericStore, /if \(messageId\) await tx\.message\.create\(\{ data: \{\s*conversationId: scope\.conversationId, direction: "outbound"/);
   for (const file of writes.filter(file => !["lib/conversation-inbound-event.ts", "app/api/conversations/[id]/messages/route.ts"].includes(file))) {
     assert.doesNotMatch(readFileSync("src/" + file, "utf8"), /direction:\s*["']inbound["']/);
   }
