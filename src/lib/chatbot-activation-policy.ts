@@ -43,6 +43,12 @@ async function activationDecision(tx: Prisma.TransactionClient, provider: Author
   if(!binding?.enabled) return {allowed:false,reason:"BINDING_DISABLED"} as const;
   if(binding.companyEpoch!==company.genericChatbotCommercialEpoch || binding.flowEpoch!==flow.epoch) return {allowed:false,reason:"BINDING_AUTHORIZATION_REVOKED"} as const;
   if(binding.bindingEventId!==input.bindingEventId) return {allowed:false,reason:"BINDING_CONFIGURATION_CHANGED"} as const;
+  const configuration=await tx.chatbotTriggerBindingEvent.findFirst({where:{id:input.bindingEventId,
+    companyId:input.companyId,bindingId:input.bindingId,flowId:input.flowId,
+    binding:{companyId:input.companyId,id:input.bindingId,flowId:input.flowId,state:"CONFIGURED"}},
+    select:{nextRevision:true,binding:{select:{revision:true}}}});
+  if(!configuration || configuration.nextRevision!==configuration.binding.revision)
+    return {allowed:false,reason:"BINDING_CONFIGURATION_CHANGED"} as const;
   const event=await tx.chatbotActivationEvent.findFirst({where:{companyId:input.companyId,controlId:binding.id,kind:"CHANGE",
     nextRevision:binding.revision,nextEpoch:binding.epoch,desiredEnabled:true}});
   if(!event || proofEventId!==undefined && event.id!==proofEventId || event.snapshot!==controlActivationSnapshot(binding)) return {allowed:false,reason:"AUTHORIZATION_EVIDENCE_MISSING"} as const;

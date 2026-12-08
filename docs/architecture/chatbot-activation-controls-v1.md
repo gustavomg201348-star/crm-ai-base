@@ -161,6 +161,12 @@ arbitrary administrator. A legacy disabled company without that audit can be
 explicitly disabled again by its ADMIN to create an idempotent shutdown receipt.
 No fabricated actor or authorization is used as a recovery fallback.
 
+Pending HANDOFF validation also requires the pinned binding event to match the
+binding's current CONFIGURED revision. Editing or archiving the binding retires
+the old intent even after its session has closed; an old approval alone cannot
+authorize assignment. Disposable PostgreSQL regressions reproduce both stale
+assignments before this check and require DEAD intents with no assignment after it.
+
 Campaign source-template capture remains unchanged from 07C. A technical
 snapshot is not permission to admit or dispatch a chatbot. The four-level
 authorization and pilot fence apply to the generic session/commands, not to a

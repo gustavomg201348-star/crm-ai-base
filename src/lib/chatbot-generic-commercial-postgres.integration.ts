@@ -176,6 +176,21 @@ async function main() {
     return { ...f, conversation, authority, intent, autoAssignments };
   }
 
+  for (const action of ["EDIT", "ARCHIVE"] as const) test(`pending handoff cannot survive binding ${action}`, async () => {
+    const f = await pendingHandoff();
+    const binding = await db.chatbotTriggerBinding.findFirstOrThrow({ where: { companyId: f.company.id, campaignId: f.campaign.id } });
+    await db.campaign.update({ where: { id: f.campaign.id }, data: { status: "SENDING" } });
+    await mutateTriggerBinding(provider, { companyId: f.company.id, actorUserId: f.admin.id }, {
+      action, requestId: randomUUID(), bindingId: binding.id, expectedRevision: binding.revision,
+      ...(action === "EDIT" ? { campaignId: f.campaign.id, flowId: f.version.flowId, flowVersionId: f.version.id,
+        buttonIndex: 0, templateFingerprint: templateTriggerOptions(f.template).fingerprint } : {})
+    });
+    await processDistribution();
+    assert.equal((await f.conversation()).agentId, null, "changed binding must invalidate a pending HANDOFF");
+    assert.equal(await f.autoAssignments(), 0);
+    assert.equal((await f.intent()).status, "DEAD");
+  });
+
   test("handoff intent cannot assign a conversation reopened at a later generation", async () => {
     const f = await pendingHandoff();
     const released = await f.authority();
