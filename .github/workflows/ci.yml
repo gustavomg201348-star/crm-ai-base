@@ -197,6 +197,9 @@ jobs:
       - name: Validate SSE session revalidation, subscriber isolation and cleanup
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/notification-stream.test.ts src/lib/notification-stream-connection.test.ts src/lib/revocable-session.test.ts
 
+      - name: Validate delivery ordering and unread snapshot consistency
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/delivery-status-policy.test.ts src/lib/conversation-read-state.test.ts
+
       - name: Validate authenticated inbound provenance boundary and static guards
         run: npx --yes tsx@4.20.6 src/lib/meta-inbound-provenance.test.ts
 
@@ -661,6 +664,15 @@ jobs:
 
       - name: Create dedicated disposable shadow template
         run: echo 'CREATE DATABASE qevora_shadow_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+
+      - name: Validate delivery and unread races with disposable PostgreSQL
+        run: |
+          echo 'CREATE DATABASE qevora_delivery_unread_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_delivery_unread_test?schema=public
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/message-delivery-unread-postgres.integration.ts
+        env:
+          DELIVERY_UNREAD_POSTGRES_TEST: "1"
 
       - name: Apply shadow test migration chain
         run: npm run prisma:migrate:prod

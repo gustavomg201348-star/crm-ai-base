@@ -287,15 +287,19 @@ material("HTTP: delivery status stays scoped/authenticated and creates no inboun
   const failed = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: f.channel.phoneNumberId },
     statuses: [{ id: f.providerId, status: "failed", errors: [{ code: 1, message: "Synthetic failure" }] }] } }] }] });
   assert.equal((await webhook.POST(request(failed, sign(failed)))).status, 200);
-  assert.match((await db.message.findUniqueOrThrow({ where: { id: m.id } })).body, /Falha: Synthetic failure/);
+  assert.match((await db.message.findUniqueOrThrow({ where: { id: m.id } })).body, /Falha \[failed\]: 1 — Synthetic failure/);
 });
-material("delivery failure changes status without rewriting verified content", async f => {
+material("delivery receipts cannot mutate verified inbound content or operator-read state", async f => {
   const m = await f.write();
   const raw = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: f.channel.phoneNumberId },
     statuses: [{ id: f.providerId, status: "failed", errors: [{ code: 1, message: "Synthetic failure" }] }] } }] }] });
   assert.equal((await webhook.POST(request(raw, sign(raw)))).status, 200);
   const stored = await db.message.findUniqueOrThrow({ where: { id: m.id } });
-  assert.equal(stored.status, "failed"); assert.equal(stored.body, m.body);
+  assert.equal(stored.status, m.status); assert.equal(stored.body, m.body); assert.equal(stored.readAt, null);
+  const read = raw.replace('"status":"failed"', '"status":"read"');
+  assert.equal((await webhook.POST(request(read, sign(read)))).status, 200);
+  assert.equal((await db.message.findUniqueOrThrow({ where: { id: m.id } })).readAt, null);
+  assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: f.conversation.id } })).unreadCount, 1);
 });
 if (provider === "sqlite") test("SQLite schema/db push alone does not install provenance constraints", async () => {
   const file = path.join(os.tmpdir(), "qevora-inbound-event-without-guards-" + randomUUID() + ".db");
