@@ -161,6 +161,25 @@ arbitrary administrator. A legacy disabled company without that audit can be
 explicitly disabled again by its ADMIN to create an idempotent shutdown receipt.
 No fabricated actor or authorization is used as a recovery fallback.
 
+General reenable checks both ACTIVE legacy/isolated sessions and enabled legacy
+CLT bindings while holding Company FOR UPDATE. A crash after the OFF fence but
+before binding cleanup therefore returns CLEANUP_PENDING, even without sessions.
+Cleanup revokes those bindings under Company SHARE before processing sessions.
+One failed session leaves cleanupPending true without preventing other legacy
+bindings/sessions from being retired. SQLite uses the same binding barrier.
+
+Recovery does not borrow another user's identity. A demoted actor can still be
+the historical author of the immutable shutdown; legacy binding cleanup does not
+grant that actor any permission. Legacy session release retains the existing
+runtime-actor contract. If a shared sandbox session requires a current ADMIN,
+recovery remains fail-closed until a real ADMIN explicitly repeats GENERAL OFF.
+That NOOP has its own audit event and legitimately supplies the new cleanup actor.
+Reenable remains denied while the session is pending. Historical actors cannot
+be deleted through normal administrative deletion while referenced by audit FKs.
+
+See [the Railway rollout runbook](chatbot-activation-railway-rollout.md) for the
+read-only deployment audit and the operational approval required before merging.
+
 Pending HANDOFF validation also requires the pinned binding event to match the
 binding's current CONFIGURED revision. Editing or archiving the binding retires
 the old intent even after its session has closed; an old approval alone cannot

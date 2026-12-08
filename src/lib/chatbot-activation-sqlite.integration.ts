@@ -7,6 +7,8 @@ import { PrismaClient } from "@prisma/client";
 import { activationDatabase } from "./chatbot-activation-database";
 import { mutateChatbotActivation } from "./chatbot-activation.service";
 import { isChatbotPilotReleased } from "./chatbot-activation-policy";
+import { configureCltCampaign, setCltCampaignEnabled } from "./chatbot-clt-admin-config";
+import { revokeInvalidChatbotSessions } from "./chatbot-activation-revocation";
 
 const url = process.env.DATABASE_URL ?? "";
 assert(url.startsWith("file:"));
@@ -71,4 +73,31 @@ test("SQLite child controls retain exact snapshots, epochs and append-only audit
   const renewed=await db.chatbotActivationControl.findUniqueOrThrow({where:{id:initial.id}});
   assert.equal(renewed.epoch,BigInt(3));
   assert.equal(await db.chatbotActivationEvent.count({where:{companyId:company.id,controlId:initial.id}}),3);
+});
+
+test("SQLite cannot reenable the general gate before legacy bindings are revoked", async () => {
+  await activationDatabase(database);
+  const company = await db.company.create({ data: { name: "Synthetic SQLite CLT", cltChatbotEnabled: true } });
+  const actor = await db.user.create({ data: { companyId: company.id, role: "ADMIN", name: "Synthetic",
+    email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+  const scope = { companyId: company.id, actorUserId: actor.id };
+  const channel = await db.channel.create({ data: { companyId: company.id, name: "Synthetic", provider: "meta",
+    type: "whatsapp", status: "ACTIVE", phoneNumberId: randomUUID(), wabaId: randomUUID() } });
+  const campaign = await db.campaign.create({ data: { companyId: company.id, channelId: channel.id, createdById: actor.id,
+    name: "Synthetic", message: "Synthetic", messageType: "TEMPLATE", templateName: "synthetic", templateLanguage: "pt_BR" } });
+  await db.metaTemplate.create({ data: { companyId: company.id, wabaId: channel.wabaId!, name: "synthetic", language: "pt_BR",
+    metaStatus: "APPROVED", operationalStatus: "READY", components: JSON.stringify([{ type: "BUTTONS",
+      buttons: [{ type: "QUICK_REPLY", text: "Conferir" }] }]) } });
+  await configureCltCampaign(db, { ...scope, campaignId: campaign.id, buttonTitle: "Conferir" });
+  await setCltCampaignEnabled(database, { ...scope, campaignId: campaign.id, enabled: true });
+  const fault = db.$extends({ query: { cltChatbotCampaignBinding: { async updateMany() { throw Error("SYNTHETIC_CLEANUP_FAILURE"); } } } });
+  const stop = await mutateChatbotActivation({ db: fault as unknown as PrismaClient, provider: "sqlite" }, scope, {
+    scope: "GENERAL", enabled: false, expectedRevision: 0, requestId: randomUUID() });
+  assert.equal(stop.cleanupPending, true);
+  await assert.rejects(mutateChatbotActivation(database, scope, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 1, requestId: randomUUID() }), /CLEANUP_PENDING/);
+  await revokeInvalidChatbotSessions(database, { ...scope, scope: "GENERAL" });
+  await mutateChatbotActivation(database, scope, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 1, requestId: randomUUID() });
+  assert.equal((await db.cltChatbotCampaignBinding.findFirstOrThrow({ where: { companyId: company.id, campaignId: campaign.id } })).enabled, false);
 });

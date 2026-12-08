@@ -35,26 +35,33 @@ export async function revokeInvalidChatbotSessions(database: AuthorityDatabase,
     }
   }
   if (target?.scope === "GENERAL") {
-    const isolated = await db.chatbotSession.findMany({ where: { companyId: target.companyId,
-      status: "ACTIVE", runtimeAdapter: "GENERIC_ISOLATED_V1",
-      channel: { company: { cltChatbotEnabled: false } } }, take: 21 });
-    for (const session of isolated.slice(0, 20)) await closeDisabledIsolatedSession(database, session, target.actorUserId);
-    remaining = isolated.length > 20 || remaining;
-  }
-  if (provider !== "postgresql") return remaining;
-  if (target?.scope === "GENERAL") {
+    // Revoke legacy bindings even when a later session needs a fresh privileged actor.
     await storage.transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM "Company" WHERE id=${target.companyId} FOR SHARE`;
+      if (provider === "postgresql") await tx.$queryRaw`SELECT id FROM "Company" WHERE id=${target.companyId} FOR SHARE`;
       const company = await tx.company.findUnique({ where: { id: target.companyId } });
       if (!company?.cltChatbotEnabled) await tx.cltChatbotCampaignBinding.updateMany({
         where: { companyId: target.companyId, enabled: true }, data: { enabled: false } });
     });
+    const isolated = await db.chatbotSession.findMany({ where: { companyId: target.companyId,
+      status: "ACTIVE", runtimeAdapter: "GENERIC_ISOLATED_V1",
+      channel: { company: { cltChatbotEnabled: false } } }, take: 21 });
+    for (const session of isolated.slice(0, 20)) {
+      try { await closeDisabledIsolatedSession(database, session, target.actorUserId); }
+      catch { remaining = true; }
+    }
+    remaining = isolated.length > 20 || remaining;
+  }
+  if (provider !== "postgresql") return remaining;
+  if (target?.scope === "GENERAL") {
     const legacy = await db.chatbotSession.findMany({ where: { companyId: target.companyId,
       status: "ACTIVE", runtimeAdapter: null, runtimeActorId: { not: null },
       channel: { company: { cltChatbotEnabled: false } } }, take: 21 });
     const runtime = createCltSessionRuntime(database);
-    for (const session of legacy.slice(0,20)) await runtime.closeUnavailable({
-      companyId: session.companyId, channelId: session.channelId, conversationId: session.conversationId }, session.id);
+    for (const session of legacy.slice(0,20)) {
+      try { await runtime.closeUnavailable({
+        companyId: session.companyId, channelId: session.channelId, conversationId: session.conversationId }, session.id); }
+      catch { remaining = true; }
+    }
     remaining = legacy.length > 20 || remaining;
   }
   const invalid = await db.$queryRaw<Array<{ id: string }>>`

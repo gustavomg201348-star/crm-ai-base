@@ -7,6 +7,10 @@ import { isChatbotPilotReleased } from "./chatbot-activation-policy";
 import { readActivationAuthorization, companyActivationSnapshot } from "./chatbot-activation-policy";
 import { mutateTriggerBinding } from "./chatbot-trigger-binding.service";
 import { templateTriggerOptions } from "./chatbot-trigger-contract";
+import { configureCltCampaign, setCltCampaignEnabled } from "./chatbot-clt-admin-config";
+import { revokeInvalidChatbotSessions } from "./chatbot-activation-revocation";
+import { createIsolatedChatbotSessionStore } from "./chatbot-generic-session-store";
+import { setCltCompanyEnabled } from "./chatbot-clt-company-control";
 
 const url = new URL(process.env.DATABASE_URL ?? "");
 assert.equal(url.hostname, "127.0.0.1");
@@ -21,6 +25,175 @@ async function fixture() {
     name: "Synthetic admin", email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
   return { company, actor, scope: { companyId: company.id, actorUserId: actor.id } };
 }
+
+async function legacyFixture() {
+  const f = await fixture();
+  await mutateChatbotActivation(database, f.scope, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 0, requestId: randomUUID() });
+  const channel = await db.channel.create({ data: { companyId: f.company.id, name: "Synthetic CLT",
+    provider: "meta", type: "whatsapp", status: "ACTIVE", wabaId: randomUUID(), phoneNumberId: randomUUID() } });
+  const campaign = await db.campaign.create({ data: { companyId: f.company.id, channelId: channel.id,
+    createdById: f.actor.id, name: "Synthetic CLT", message: "Synthetic", messageType: "TEMPLATE",
+    templateName: "synthetic_clt", templateLanguage: "pt_BR" } });
+  await db.metaTemplate.create({ data: { companyId: f.company.id, wabaId: channel.wabaId!,
+    name: campaign.templateName!, language: campaign.templateLanguage!, metaStatus: "APPROVED", operationalStatus: "READY",
+    components: JSON.stringify([{ type: "BODY", text: "Synthetic" }, { type: "BUTTONS",
+      buttons: [{ type: "QUICK_REPLY", text: "Conferir" }] }]) } });
+  await configureCltCampaign(db, { ...f.scope, campaignId: campaign.id, buttonTitle: "Conferir" });
+  await setCltCampaignEnabled(database, { ...f.scope, campaignId: campaign.id, enabled: true });
+  const binding = await db.cltChatbotCampaignBinding.findFirstOrThrow({ where: { companyId: f.company.id, campaignId: campaign.id } });
+  return { ...f, channel, campaign, binding };
+}
+
+function legacyBinding(f: Awaited<ReturnType<typeof legacyFixture>>) {
+  return db.cltChatbotCampaignBinding.findUniqueOrThrow({ where: { companyId_channelId_campaignId: {
+    companyId: f.company.id, channelId: f.channel.id, campaignId: f.campaign.id } } });
+}
+
+async function interruptedStop(f: Awaited<ReturnType<typeof legacyFixture>>) {
+  const fault = db.$extends({ query: { cltChatbotCampaignBinding: { async updateMany({ args, query }) {
+    if (args.where?.companyId === f.company.id) throw Error("SYNTHETIC_POST_GATE_FAILURE");
+    return query(args);
+  } } } });
+  const receipt = await mutateChatbotActivation({ db: fault as unknown as PrismaClient, provider: "postgresql" }, f.scope,
+    { scope: "GENERAL", enabled: false, expectedRevision: 1, requestId: randomUUID() });
+  assert.equal(receipt.cleanupPending, true);
+  assert.equal((await db.company.findUniqueOrThrow({ where: { id: f.company.id } })).cltChatbotEnabled, false);
+  assert.equal((await legacyBinding(f)).enabled, true);
+  return receipt;
+}
+
+test("general restart cannot revive an enabled legacy binding after post-gate failure without sessions", async () => {
+  const f = await legacyFixture();
+  assert.equal(await db.chatbotSession.count({ where: { companyId: f.company.id } }), 0);
+  await interruptedStop(f);
+  await assert.rejects(mutateChatbotActivation(database, f.scope, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 2, requestId: randomUUID() }), /CLEANUP_PENDING/);
+  await assert.rejects(setCltCompanyEnabled(database, { ...f.scope, enabled: true }), /CLEANUP_PENDING/);
+  assert.equal((await db.company.findUniqueOrThrow({ where: { id: f.company.id } })).cltChatbotEnabled, false);
+  assert.equal(await db.chatbotActivationEvent.count({ where: { companyId: f.company.id } }), 2);
+  await revokeInvalidChatbotSessions(database);
+  await mutateChatbotActivation(database, f.scope, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 2, requestId: randomUUID() });
+  assert.equal((await legacyBinding(f)).enabled, false);
+  assert.equal(await db.message.count({ where: { conversation: { contact: { companyId: f.company.id } } } }), 0);
+});
+
+test("two concurrent general restarts both reject pending legacy revocation", async () => {
+  const f = await legacyFixture();
+  await interruptedStop(f);
+  const results = await Promise.allSettled([0, 1].map(() => mutateChatbotActivation(database, f.scope, {
+    scope: "GENERAL", enabled: true, confirmed: true, expectedRevision: 2, requestId: randomUUID() })));
+  for (const result of results) {
+    assert.equal(result.status, "rejected");
+    if (result.status === "rejected") assert.match(String(result.reason), /CLEANUP_PENDING/);
+  }
+  assert.equal((await db.company.findUniqueOrThrow({ where: { id: f.company.id } })).cltChatbotEnabled, false);
+  await revokeInvalidChatbotSessions(database);
+  assert.equal((await legacyBinding(f)).enabled, false);
+});
+
+test("legacy cleanup holds the Company fence against a concurrent general restart", async () => {
+  const f = await legacyFixture(); await interruptedStop(f);
+  let entered!: () => void, release!: () => void;
+  const ready = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const paused = db.$extends({ query: { cltChatbotCampaignBinding: { async updateMany({ args, query }) {
+    if (args.where?.companyId === f.company.id) { entered(); await held; }
+    return query(args);
+  } } } });
+  const peerUrl = new URL(url); const application = "activation-restart-" + randomUUID();
+  peerUrl.searchParams.set("application_name", application);
+  const peer = new PrismaClient({ datasources: { db: { url: peerUrl.href } }, log: [] });
+  const cleanup = revokeInvalidChatbotSessions({ db: paused as unknown as PrismaClient, provider: "postgresql" }, { ...f.scope, scope: "GENERAL" });
+  let restarting: Promise<unknown> | undefined;
+  try {
+    await Promise.race([ready, cleanup.then(() => { throw Error("Cleanup did not reach binding fence"); })]);
+    restarting = mutateChatbotActivation({ db: peer, provider: "postgresql" }, f.scope, {
+      scope: "GENERAL", enabled: true, confirmed: true, expectedRevision: 2, requestId: randomUUID() });
+    // Observe rejection immediately too, rather than leaving a promise unhandled while polling.
+    const outcome = restarting.then(value => ({ value, error: null }), error => ({ value: null, error }));
+    let blocked = false;
+    for (let i = 0; i < 200 && !blocked; i++) {
+      const [row] = await db.$queryRaw<Array<{ blocked: boolean }>>`SELECT EXISTS(
+        SELECT 1 FROM pg_stat_activity WHERE application_name=${application} AND wait_event_type='Lock') AS blocked`;
+      blocked = row.blocked;
+    }
+    assert.equal(blocked, true, "restart must wait for cleanup's Company SHARE lock");
+    release(); await cleanup;
+    const result = await outcome;
+    if (result.error) assert.match(String(result.error), /CLEANUP_PENDING|P2034|write conflict|deadlock/i);
+    assert.equal((await legacyBinding(f)).enabled, false);
+    assert.equal(await db.chatbotSession.count({ where: { companyId: f.company.id } }), 0);
+  } finally {
+    release(); await Promise.allSettled([cleanup, ...(restarting ? [restarting] : [])]); await peer.$disconnect();
+  }
+});
+
+test("demoted shutdown actor cannot strand legacy bindings behind an isolated session; fresh ADMIN resumes audited cleanup", async () => {
+  const f = await legacyFixture();
+  const channel = await db.channel.create({ data: { companyId: f.company.id, name: "Synthetic sandbox", provider: "sandbox" } });
+  const contact = await db.contact.create({ data: { companyId: f.company.id, name: "Synthetic sandbox", phone: "5500000000000" } });
+  const conversation = await db.conversation.create({ data: { contactId: contact.id, channelId: channel.id } });
+  const flow = await db.chatbotFlow.create({ data: { companyId: f.company.id, name: "Synthetic sandbox" } });
+  const version = await db.chatbotFlowVersion.create({ data: { companyId: f.company.id, flowId: flow.id,
+    number: 1, status: "PUBLISHED", publishedAt: new Date(), definition: JSON.stringify({ schemaVersion: 1,
+      entryStepId: "end", steps: [{ id: "end", type: "END" }] }) } });
+  const receipts = { authenticate() { throw Error("NO_TRANSPORT"); }, read() { throw Error("NO_TRANSPORT"); } };
+  const store = createIsolatedChatbotSessionStore(database, { actorUserId: f.actor.id, receipts });
+  const scope = { companyId: f.company.id, channelId: channel.id, contactId: contact.id,
+    conversationId: conversation.id, flowId: flow.id, flowVersionId: version.id, sessionId: randomUUID() };
+  await store.initialize(scope);
+  await store.create(scope, new Date(Date.now() + 600000));
+  await interruptedStop(f);
+  await db.user.update({ where: { id: f.actor.id }, data: { role: "AGENT" } });
+  assert.equal(await revokeInvalidChatbotSessions(database), true);
+  assert.equal((await legacyBinding(f)).enabled, false);
+  assert.equal((await db.chatbotSession.findUniqueOrThrow({ where: { id: scope.sessionId } })).status, "ACTIVE");
+  assert.equal((await db.conversationAuthority.findUniqueOrThrow({ where: { conversationId: conversation.id } })).state, "CHATBOT");
+  const replacement = await db.user.create({ data: { companyId: f.company.id, role: "ADMIN", name: "Synthetic recovery",
+    email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+  const actor = { companyId: f.company.id, actorUserId: replacement.id };
+  await assert.rejects(mutateChatbotActivation(database, actor, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 2, requestId: randomUUID() }), /CLEANUP_PENDING/);
+  const recovery = await mutateChatbotActivation(database, actor, { scope: "GENERAL", enabled: false,
+    expectedRevision: 2, requestId: randomUUID(), reason: "EXPLICIT_ADMIN_RECOVERY" });
+  assert.equal(recovery.cleanupPending, false);
+  const evidence = await db.chatbotActivationEvent.findUniqueOrThrow({ where: { id: recovery.eventId } });
+  assert.equal(evidence.actorUserId, replacement.id); assert.equal(evidence.kind, "NOOP");
+  assert.equal((await db.chatbotSession.findUniqueOrThrow({ where: { id: scope.sessionId } })).status, "CLOSED");
+  const authority = await db.conversationAuthority.findUniqueOrThrow({ where: { conversationId: conversation.id } });
+  assert.equal(authority.state, "HUMAN_QUEUE"); assert.equal(authority.generation, BigInt(2));
+  await mutateChatbotActivation(database, actor, { scope: "GENERAL", enabled: true,
+    confirmed: true, expectedRevision: 2, requestId: randomUUID() });
+  assert.equal((await legacyBinding(f)).enabled, false);
+});
+
+for (const role of ["ADMIN", "SUPERVISOR", "AGENT"] as const) test(`restart recovery retains the real shutdown actor after role ${role}`, async () => {
+  const f = await legacyFixture(), other = await legacyFixture();
+  const contact = await db.contact.create({ data: { companyId: f.company.id, name: "Synthetic human", phone: "5547999999999" } });
+  const human = await db.conversation.create({ data: { contactId: contact.id, channelId: f.channel.id,
+    agentId: f.actor.id, status: "OPEN" } });
+  const stop = await interruptedStop(f);
+  await assert.rejects(db.user.delete({ where: { id: f.actor.id } }));
+  await db.user.update({ where: { id: f.actor.id }, data: { role } });
+  // A new invocation emulates restart: recovery discovers the durable stop, not an in-memory task.
+  await revokeInvalidChatbotSessions(database);
+  const binding = await legacyBinding(f);
+  assert.equal(binding.enabled, false);
+  assert.equal(binding.activatedByUserId, f.actor.id);
+  assert.equal(binding.enabledAt?.getTime(), f.binding.enabledAt?.getTime());
+  assert.equal((await db.chatbotActivationEvent.findUniqueOrThrow({ where: { id: stop.eventId } })).actorUserId, f.actor.id);
+  assert.equal(await db.chatbotActivationEvent.count({ where: { companyId: f.company.id } }), 2);
+  assert.deepEqual(await db.conversation.findUniqueOrThrow({ where: { id: human.id } }), human);
+  assert.equal((await legacyBinding(other)).enabled, true);
+  assert.deepEqual(await db.campaign.findUniqueOrThrow({ where: { id: f.campaign.id } }), f.campaign);
+  const replacement = await db.user.create({ data: { companyId: f.company.id, role: "ADMIN", name: "Synthetic replacement",
+    email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+  await mutateChatbotActivation(database, { companyId: f.company.id, actorUserId: replacement.id }, {
+    scope: "GENERAL", enabled: true, confirmed: true, expectedRevision: 2, requestId: randomUUID() });
+  assert.equal((await legacyBinding(f)).enabled, false);
+});
 test("pilot closed, explicit ADMIN, audited transitions and idempotence", async () => {
   assert.equal(await isChatbotPilotReleased(db, "postgresql"), false);
   const { company, scope } = await fixture();

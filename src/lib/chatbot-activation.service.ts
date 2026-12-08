@@ -31,6 +31,8 @@ async function changeActivation(database:AuthorityDatabase,actor:{companyId:stri
     if(companyScope) {
       activationRequire(legacyGeneral || company.chatbotControlRevision===input.expectedRevision,"REVISION_CONFLICT");
       if(input.scope==="GENERAL" && input.enabled && !company.cltChatbotEnabled) {
+        activationRequire(!await tx.cltChatbotCampaignBinding.findFirst({where:{companyId,enabled:true},
+          select:{campaignId:true}}),"CLEANUP_PENDING");
         activationRequire(!await tx.chatbotSession.findFirst({where:{companyId,status:"ACTIVE",
           OR:[{runtimeAdapter:"GENERIC_ISOLATED_V1"},{runtimeAdapter:null,runtimeActorId:{not:null}}]},select:{id:true}}),"CLEANUP_PENDING");
       }
