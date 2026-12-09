@@ -1,0 +1,1308 @@
+{
+  "node": "v20.20.2",
+  "platform": "win32",
+  "arch": "x64",
+  "repetitions": 20,
+  "warmups": 2,
+  "timing": "in-process Prisma + DTO + JSON serialization; excludes auth and HTTP/network",
+  "memory": "sampled heap/RSS delta after GC, not peak, same process; RSS allocator retention can produce zero/negative deltas",
+  "dataset": "synthetic text, 10 messages per timestamp, no quoted replies; quote hydration adds at most one batched query and 100 rows",
+  "tableRows": 198500,
+  "results": [
+    {
+      "n": 100,
+      "legacy": {
+        "latencyMs": {
+          "median": 8.595799999995506,
+          "p95": 9.320599999999104
+        },
+        "bytes": 57739,
+        "queries": {
+          "median": 5,
+          "p95": 5
+        },
+        "messagesHydrated": 100,
+        "heapDeltaBytes": {
+          "median": 907480,
+          "p95": 991608
+        },
+        "rssDeltaBytes": {
+          "median": 0,
+          "p95": 32768
+        }
+      },
+      "paginated": {
+        "latencyMs": {
+          "median": 10.245999999999185,
+          "p95": 11.84320000000298
+        },
+        "bytes": 29327,
+        "queries": {
+          "median": 9,
+          "p95": 9
+        },
+        "messagesHydrated": 50,
+        "keyRowsAtMost": 51,
+        "countRangeRows": 100,
+        "heapDeltaBytes": {
+          "median": 894360,
+          "p95": 972880
+        },
+        "rssDeltaBytes": {
+          "median": 20480,
+          "p95": 65536
+        }
+      },
+      "plans": {
+        "page": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Limit",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 0.42,
+                  "Total Cost": 4.44,
+                  "Plan Rows": 1,
+                  "Plan Width": 52,
+                  "Actual Startup Time": 0.03,
+                  "Actual Total Time": 0.038,
+                  "Actual Rows": 51,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 4,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Backward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "m",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 4.44,
+                      "Plan Rows": 1,
+                      "Plan Width": 52,
+                      "Actual Startup Time": 0.029,
+                      "Actual Total Time": 0.034,
+                      "Actual Rows": 51,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuhtp0008kekoh3xy7ftm'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:13:29.000'::cstring)::timestamp without time zone, '259d0403-d969-4f13-8436-f224db47e987:000099'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 4,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.256,
+                "Triggers": [],
+                "Execution Time": 0.056
+              }
+            ]
+          }
+        ],
+        "count": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Aggregate",
+                  "Strategy": "Plain",
+                  "Partial Mode": "Simple",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 4.45,
+                  "Total Cost": 4.46,
+                  "Plan Rows": 1,
+                  "Plan Width": 8,
+                  "Actual Startup Time": 0.047,
+                  "Actual Total Time": 0.047,
+                  "Actual Rows": 1,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 5,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Forward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "Message",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 4.44,
+                      "Plan Rows": 1,
+                      "Plan Width": 0,
+                      "Actual Startup Time": 0.024,
+                      "Actual Total Time": 0.038,
+                      "Actual Rows": 100,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuhtp0008kekoh3xy7ftm'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:13:29.000'::cstring)::timestamp without time zone, '259d0403-d969-4f13-8436-f224db47e987:000099'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 5,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.223,
+                "Triggers": [],
+                "Execution Time": 0.067
+              }
+            ]
+          }
+        ],
+        "baseline": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Index Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "Message_conversationId_createdAt_idx",
+                  "Relation Name": "Message",
+                  "Alias": "Message",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 183.9,
+                  "Plan Rows": 99,
+                  "Plan Width": 987,
+                  "Actual Startup Time": 0.013,
+                  "Actual Total Time": 0.027,
+                  "Actual Rows": 100,
+                  "Actual Loops": 1,
+                  "Index Cond": "(\"conversationId\" = 'cmxgeuhtp0008kekoh3xy7ftm'::text)",
+                  "Rows Removed by Index Recheck": 0,
+                  "Shared Hit Blocks": 8,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.16,
+                "Triggers": [],
+                "Execution Time": 0.041
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "n": 1000,
+      "legacy": {
+        "latencyMs": {
+          "median": 45.31980000000476,
+          "p95": 47.081099999995786
+        },
+        "bytes": 564440,
+        "queries": {
+          "median": 5,
+          "p95": 5
+        },
+        "messagesHydrated": 1000,
+        "heapDeltaBytes": {
+          "median": 6622872,
+          "p95": 6689328
+        },
+        "rssDeltaBytes": {
+          "median": 1748992,
+          "p95": 6713344
+        }
+      },
+      "paginated": {
+        "latencyMs": {
+          "median": 10.709000000002561,
+          "p95": 12.096700000001874
+        },
+        "bytes": 29330,
+        "queries": {
+          "median": 9,
+          "p95": 9
+        },
+        "messagesHydrated": 50,
+        "keyRowsAtMost": 51,
+        "countRangeRows": 1000,
+        "heapDeltaBytes": {
+          "median": 751472,
+          "p95": 811848
+        },
+        "rssDeltaBytes": {
+          "median": -1593344,
+          "p95": -856064
+        }
+      },
+      "plans": {
+        "page": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Limit",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 0.42,
+                  "Total Cost": 4.63,
+                  "Plan Rows": 51,
+                  "Plan Width": 52,
+                  "Actual Startup Time": 0.018,
+                  "Actual Total Time": 0.032,
+                  "Actual Rows": 51,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 5,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Backward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "m",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 5.7,
+                      "Plan Rows": 64,
+                      "Plan Width": 52,
+                      "Actual Startup Time": 0.017,
+                      "Actual Total Time": 0.029,
+                      "Actual Rows": 51,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuhwn000ckeko9tppoeix'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:14:59.000'::cstring)::timestamp without time zone, '8ebb6a2b-6cc0-4ca2-8771-d6d6e419dbea:000999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 5,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.202,
+                "Triggers": [],
+                "Execution Time": 0.047
+              }
+            ]
+          }
+        ],
+        "count": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Aggregate",
+                  "Strategy": "Plain",
+                  "Partial Mode": "Simple",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 5.86,
+                  "Total Cost": 5.87,
+                  "Plan Rows": 1,
+                  "Plan Width": 8,
+                  "Actual Startup Time": 0.223,
+                  "Actual Total Time": 0.223,
+                  "Actual Rows": 1,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 19,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Forward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "Message",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 5.7,
+                      "Plan Rows": 64,
+                      "Plan Width": 0,
+                      "Actual Startup Time": 0.019,
+                      "Actual Total Time": 0.173,
+                      "Actual Rows": 1000,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuhwn000ckeko9tppoeix'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:14:59.000'::cstring)::timestamp without time zone, '8ebb6a2b-6cc0-4ca2-8771-d6d6e419dbea:000999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 19,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.199,
+                "Triggers": [],
+                "Execution Time": 0.241
+              }
+            ]
+          }
+        ],
+        "baseline": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Index Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "Message_conversationId_createdAt_idx",
+                  "Relation Name": "Message",
+                  "Alias": "Message",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 1684.3,
+                  "Plan Rows": 986,
+                  "Plan Width": 987,
+                  "Actual Startup Time": 0.015,
+                  "Actual Total Time": 0.156,
+                  "Actual Rows": 1000,
+                  "Actual Loops": 1,
+                  "Index Cond": "(\"conversationId\" = 'cmxgeuhwn000ckeko9tppoeix'::text)",
+                  "Rows Removed by Index Recheck": 0,
+                  "Shared Hit Blocks": 49,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.183,
+                "Triggers": [],
+                "Execution Time": 0.194
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "n": 5000,
+      "legacy": {
+        "latencyMs": {
+          "median": 215.28439999999682,
+          "p95": 225.01789999999892
+        },
+        "bytes": 2816440,
+        "queries": {
+          "median": 5,
+          "p95": 5
+        },
+        "messagesHydrated": 5000,
+        "heapDeltaBytes": {
+          "median": 14294016,
+          "p95": 14409424
+        },
+        "rssDeltaBytes": {
+          "median": 7299072,
+          "p95": 24264704
+        }
+      },
+      "paginated": {
+        "latencyMs": {
+          "median": 11.705300000001444,
+          "p95": 13.539299999996729
+        },
+        "bytes": 29330,
+        "queries": {
+          "median": 9,
+          "p95": 9
+        },
+        "messagesHydrated": 50,
+        "keyRowsAtMost": 51,
+        "countRangeRows": 5000,
+        "heapDeltaBytes": {
+          "median": 943248,
+          "p95": 1024360
+        },
+        "rssDeltaBytes": {
+          "median": -8273920,
+          "p95": -5103616
+        }
+      },
+      "plans": {
+        "page": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Limit",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 0.42,
+                  "Total Cost": 4.55,
+                  "Plan Rows": 51,
+                  "Plan Width": 52,
+                  "Actual Startup Time": 0.022,
+                  "Actual Total Time": 0.036,
+                  "Actual Rows": 51,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 5,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Backward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "m",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 101.4,
+                      "Plan Rows": 1249,
+                      "Plan Width": 52,
+                      "Actual Startup Time": 0.021,
+                      "Actual Total Time": 0.032,
+                      "Actual Rows": 51,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeui4l000gkeko0ogxnndk'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:21:39.000'::cstring)::timestamp without time zone, '931a5957-36a1-4812-9c06-12464e5e80ec:004999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 5,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.202,
+                "Triggers": [],
+                "Execution Time": 0.051
+              }
+            ]
+          }
+        ],
+        "count": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Aggregate",
+                  "Strategy": "Plain",
+                  "Partial Mode": "Simple",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 104.53,
+                  "Total Cost": 104.54,
+                  "Plan Rows": 1,
+                  "Plan Width": 8,
+                  "Actual Startup Time": 0.994,
+                  "Actual Total Time": 0.994,
+                  "Actual Rows": 1,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 75,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Forward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "Message",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 101.4,
+                      "Plan Rows": 1249,
+                      "Plan Width": 0,
+                      "Actual Startup Time": 0.019,
+                      "Actual Total Time": 0.768,
+                      "Actual Rows": 5000,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeui4l000gkeko0ogxnndk'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:21:39.000'::cstring)::timestamp without time zone, '931a5957-36a1-4812-9c06-12464e5e80ec:004999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 75,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.192,
+                "Triggers": [],
+                "Execution Time": 1.012
+              }
+            ]
+          }
+        ],
+        "baseline": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Index Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "Message_conversationId_createdAt_idx",
+                  "Relation Name": "Message",
+                  "Alias": "Message",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 7114.73,
+                  "Plan Rows": 5075,
+                  "Plan Width": 987,
+                  "Actual Startup Time": 0.028,
+                  "Actual Total Time": 0.749,
+                  "Actual Rows": 5000,
+                  "Actual Loops": 1,
+                  "Index Cond": "(\"conversationId\" = 'cmxgeui4l000gkeko0ogxnndk'::text)",
+                  "Rows Removed by Index Recheck": 0,
+                  "Shared Hit Blocks": 229,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.227,
+                "Triggers": [],
+                "Execution Time": 0.924
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "n": 10000,
+      "legacy": {
+        "latencyMs": {
+          "median": 434.7816000000021,
+          "p95": 515.9337999999989
+        },
+        "bytes": 5631441,
+        "queries": {
+          "median": 5,
+          "p95": 5
+        },
+        "messagesHydrated": 10000,
+        "heapDeltaBytes": {
+          "median": 49189632,
+          "p95": 49385408
+        },
+        "rssDeltaBytes": {
+          "median": 31801344,
+          "p95": 40882176
+        }
+      },
+      "paginated": {
+        "latencyMs": {
+          "median": 12.66320000000269,
+          "p95": 13.834499999997206
+        },
+        "bytes": 29332,
+        "queries": {
+          "median": 9,
+          "p95": 9
+        },
+        "messagesHydrated": 50,
+        "keyRowsAtMost": 51,
+        "countRangeRows": 10000,
+        "heapDeltaBytes": {
+          "median": 935648,
+          "p95": 1017648
+        },
+        "rssDeltaBytes": {
+          "median": -35229696,
+          "p95": -10186752
+        }
+      },
+      "plans": {
+        "page": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Limit",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 0.42,
+                  "Total Cost": 4.39,
+                  "Plan Rows": 51,
+                  "Plan Width": 52,
+                  "Actual Startup Time": 0.02,
+                  "Actual Total Time": 0.036,
+                  "Actual Rows": 51,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 5,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Backward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "m",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 312.81,
+                      "Plan Rows": 4019,
+                      "Plan Width": 52,
+                      "Actual Startup Time": 0.019,
+                      "Actual Total Time": 0.031,
+                      "Actual Rows": 51,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuj9c000kkekob2l94a62'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:29:59.000'::cstring)::timestamp without time zone, 'b91d12c4-a9a2-4770-81ec-acc8d2762ce2:009999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 5,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.208,
+                "Triggers": [],
+                "Execution Time": 0.051
+              }
+            ]
+          }
+        ],
+        "count": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Aggregate",
+                  "Strategy": "Plain",
+                  "Partial Mode": "Simple",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 322.85,
+                  "Total Cost": 322.86,
+                  "Plan Rows": 1,
+                  "Plan Width": 8,
+                  "Actual Startup Time": 2.144,
+                  "Actual Total Time": 2.153,
+                  "Actual Rows": 1,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 147,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Forward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "Message",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 312.81,
+                      "Plan Rows": 4019,
+                      "Plan Width": 0,
+                      "Actual Startup Time": 0.03,
+                      "Actual Total Time": 1.611,
+                      "Actual Rows": 10000,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuj9c000kkekob2l94a62'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T22:29:59.000'::cstring)::timestamp without time zone, 'b91d12c4-a9a2-4770-81ec-acc8d2762ce2:009999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 147,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.166,
+                "Triggers": [],
+                "Execution Time": 2.176
+              }
+            ]
+          }
+        ],
+        "baseline": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Index Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "Message_conversationId_createdAt_idx",
+                  "Relation Name": "Message",
+                  "Alias": "Message",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 11657.91,
+                  "Plan Rows": 10117,
+                  "Plan Width": 987,
+                  "Actual Startup Time": 0.015,
+                  "Actual Total Time": 1.432,
+                  "Actual Rows": 10000,
+                  "Actual Loops": 1,
+                  "Index Cond": "(\"conversationId\" = 'cmxgeuj9c000kkekob2l94a62'::text)",
+                  "Rows Removed by Index Recheck": 0,
+                  "Shared Hit Blocks": 455,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.201,
+                "Triggers": [],
+                "Execution Time": 1.733
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "n": 50000,
+      "legacy": {
+        "latencyMs": {
+          "median": 3216.844299999997,
+          "p95": 5167.748299999992
+        },
+        "bytes": 28151441,
+        "queries": {
+          "median": 5,
+          "p95": 6
+        },
+        "messagesHydrated": 50000,
+        "heapDeltaBytes": {
+          "median": 238966248,
+          "p95": 239445272
+        },
+        "rssDeltaBytes": {
+          "median": 185651200,
+          "p95": 311029760
+        }
+      },
+      "paginated": {
+        "latencyMs": {
+          "median": 23.03979999999865,
+          "p95": 98.0850999999966
+        },
+        "bytes": 29332,
+        "queries": {
+          "median": 9,
+          "p95": 10
+        },
+        "messagesHydrated": 50,
+        "keyRowsAtMost": 51,
+        "countRangeRows": 50000,
+        "heapDeltaBytes": {
+          "median": 922392,
+          "p95": 999320
+        },
+        "rssDeltaBytes": {
+          "median": -90386432,
+          "p95": -51720192
+        }
+      },
+      "plans": {
+        "page": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Limit",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 0.42,
+                  "Total Cost": 4.39,
+                  "Plan Rows": 51,
+                  "Plan Width": 52,
+                  "Actual Startup Time": 0.036,
+                  "Actual Total Time": 0.052,
+                  "Actual Rows": 51,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 5,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Backward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "m",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 3871.74,
+                      "Plan Rows": 49766,
+                      "Plan Width": 52,
+                      "Actual Startup Time": 0.035,
+                      "Actual Total Time": 0.049,
+                      "Actual Rows": 51,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuop0000okeko5mb4yukm'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T23:36:39.000'::cstring)::timestamp without time zone, '18fb9798-b3b3-41b0-a93c-abbde7aa4cd8:049999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 5,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.305,
+                "Triggers": [],
+                "Execution Time": 0.079
+              }
+            ]
+          }
+        ],
+        "count": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Aggregate",
+                  "Strategy": "Plain",
+                  "Partial Mode": "Simple",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Startup Cost": 3996.16,
+                  "Total Cost": 3996.17,
+                  "Plan Rows": 1,
+                  "Plan Width": 8,
+                  "Actual Startup Time": 11.398,
+                  "Actual Total Time": 11.398,
+                  "Actual Rows": 1,
+                  "Actual Loops": 1,
+                  "Shared Hit Blocks": 718,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0,
+                  "Plans": [
+                    {
+                      "Node Type": "Index Only Scan",
+                      "Parent Relationship": "Outer",
+                      "Parallel Aware": false,
+                      "Async Capable": false,
+                      "Scan Direction": "Forward",
+                      "Index Name": "Message_history_order_idx",
+                      "Relation Name": "Message",
+                      "Alias": "Message",
+                      "Startup Cost": 0.42,
+                      "Total Cost": 3871.74,
+                      "Plan Rows": 49766,
+                      "Plan Width": 0,
+                      "Actual Startup Time": 0.028,
+                      "Actual Total Time": 9.01,
+                      "Actual Rows": 50000,
+                      "Actual Loops": 1,
+                      "Index Cond": "((\"conversationId\" = 'cmxgeuop0000okeko5mb4yukm'::text) AND (ROW(\"createdAt\", id) <= ROW(('2023-11-14T23:36:39.000'::cstring)::timestamp without time zone, '18fb9798-b3b3-41b0-a93c-abbde7aa4cd8:049999'::text)))",
+                      "Rows Removed by Index Recheck": 0,
+                      "Heap Fetches": 0,
+                      "Shared Hit Blocks": 718,
+                      "Shared Read Blocks": 0,
+                      "Shared Dirtied Blocks": 0,
+                      "Shared Written Blocks": 0,
+                      "Local Hit Blocks": 0,
+                      "Local Read Blocks": 0,
+                      "Local Dirtied Blocks": 0,
+                      "Local Written Blocks": 0,
+                      "Temp Read Blocks": 0,
+                      "Temp Written Blocks": 0
+                    }
+                  ]
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.32,
+                "Triggers": [],
+                "Execution Time": 11.43
+              }
+            ]
+          }
+        ],
+        "baseline": [
+          {
+            "QUERY PLAN": [
+              {
+                "Plan": {
+                  "Node Type": "Index Scan",
+                  "Parallel Aware": false,
+                  "Async Capable": false,
+                  "Scan Direction": "Forward",
+                  "Index Name": "Message_conversationId_createdAt_idx",
+                  "Relation Name": "Message",
+                  "Alias": "Message",
+                  "Startup Cost": 0.42,
+                  "Total Cost": 17519.16,
+                  "Plan Rows": 49771,
+                  "Plan Width": 987,
+                  "Actual Startup Time": 0.019,
+                  "Actual Total Time": 7.217,
+                  "Actual Rows": 50000,
+                  "Actual Loops": 1,
+                  "Index Cond": "(\"conversationId\" = 'cmxgeuop0000okeko5mb4yukm'::text)",
+                  "Rows Removed by Index Recheck": 0,
+                  "Shared Hit Blocks": 2257,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning": {
+                  "Shared Hit Blocks": 2,
+                  "Shared Read Blocks": 0,
+                  "Shared Dirtied Blocks": 0,
+                  "Shared Written Blocks": 0,
+                  "Local Hit Blocks": 0,
+                  "Local Read Blocks": 0,
+                  "Local Dirtied Blocks": 0,
+                  "Local Written Blocks": 0,
+                  "Temp Read Blocks": 0,
+                  "Temp Written Blocks": 0
+                },
+                "Planning Time": 0.211,
+                "Triggers": [],
+                "Execution Time": 8.694
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import {
   conversationInclude,
+  conversationMetadataInclude,
   mapConversation
 } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
@@ -29,6 +30,17 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
     if (!session) {
       return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
+    }
+
+    if (request.nextUrl.searchParams.has("history")) {
+      if (request.nextUrl.searchParams.getAll("history").length !== 1 || request.nextUrl.searchParams.get("history") !== "none") {
+        return NextResponse.json({ error: "Contrato de historico invalido." }, { status: 400 });
+      }
+      const metadata = await prisma.conversation.findFirst({ where: { id: (await context.params).id, contact: { companyId: session.companyId } }, include: conversationMetadataInclude });
+      if (!metadata) return NextResponse.json({ error: "Conversa nao encontrada." }, { status: 404 });
+      if (!canAccessConversation({ session, agentId: metadata.agentId })) return NextResponse.json({ error: "Conversa atribuida a outro atendente." }, { status: 403 });
+      return NextResponse.json({ conversation: mapConversation({ ...metadata, messages: [] }), messageHistory: { version: "message-history.v1",
+        href: `/api/conversations/${encodeURIComponent(metadata.id)}/messages/history` } }, { headers: { "Cache-Control": "no-store" } });
     }
 
     const conversation = await findOwnedConversation(
@@ -61,7 +73,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
     }
 
-    const existing = await findOwnedConversation((await context.params).id, session.companyId);
+    const existing = await prisma.conversation.findFirst({ where: { id: (await context.params).id, contact: { companyId: session.companyId } }, select: { id: true, agentId: true } });
 
     if (!existing) {
       return NextResponse.json({ error: "Conversa nao encontrada." }, { status: 404 });
