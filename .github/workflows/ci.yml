@@ -200,6 +200,9 @@ jobs:
       - name: Validate delivery ordering and unread snapshot consistency
         run: node --unhandled-rejections=strict --import tsx --test src/lib/delivery-status-policy.test.ts src/lib/conversation-read-state.test.ts
 
+      - name: Validate confirmed availability, stale responses and reconnect handling
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/availability-client.test.ts
+
       - name: Validate authenticated inbound provenance boundary and static guards
         run: npx --yes tsx@4.20.6 src/lib/meta-inbound-provenance.test.ts
 
@@ -386,6 +389,11 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test src/lib/lead-assignment-postgres.integration.ts
         env:
           LEAD_ASSIGNMENT_POSTGRES_TEST: "1"
+
+      - name: Validate availability persistence, permissions and assignment races
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/attendant-availability-postgres.integration.ts
+        env:
+          AVAILABILITY_POSTGRES_TEST: "1"
 
       - name: Validate OpenCredit constraints and concurrent ingestion
         run: npx --yes tsx@4.20.6 src/lib/opencredit-postgres.integration.ts

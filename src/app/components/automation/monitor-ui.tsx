@@ -68,12 +68,14 @@ export function MonitorHeader({
   updatedAt,
   loading,
   onRefresh,
+  availabilityRefresh = false,
 }: {
   title: string;
   description: string;
   updatedAt?: unknown;
   loading: boolean;
   onRefresh: () => unknown;
+  availabilityRefresh?: boolean;
 }) {
   return (
     <header className="flex flex-wrap items-start justify-between gap-4 rounded-2xl bg-[#0b2445] p-5 text-white">
@@ -81,7 +83,7 @@ export function MonitorHeader({
         <h1 className="text-xl font-bold">{title}</h1>
         <p className="mt-1 max-w-3xl text-sm text-blue-100">{description}</p>
         <p className="mt-2 text-xs text-blue-200">
-          Última leitura: {technicalDate(updatedAt)} · Atualização manual ·
+          Última leitura: {technicalDate(updatedAt)} · {availabilityRefresh ? "Atualização a cada 30s enquanto visível" : "Atualização manual"} ·
           Horário de Brasília
         </p>
       </div>

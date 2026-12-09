@@ -13,6 +13,7 @@ export type Attendant = {
   role: TeamRole;
   availabilityStatus: Availability;
   lastSeenAt?: string | null;
+  availabilityUpdatedAt?: string | null;
   openConversations: number;
 };
 export type TeamUser = Attendant & {
