@@ -15,6 +15,7 @@ import { useAttendantAvailability } from "./components/use-attendant-availabilit
 import { useAttendanceMessageHistory } from "@/components/attendance/useAttendanceMessageHistory";
 import { useAttendanceTimelineScroll } from "@/components/attendance/useAttendanceTimelineScroll";
 import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
+import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
@@ -3516,6 +3517,7 @@ export default function Home() {
     if (historyKey) setOptimisticMessages(current => ({ ...current, [historyKey]: optimisticConversation.lastMessage! }));
     mergeConversation(optimisticConversation, "send-message-optimistic");
 
+    let pendingConfirmation = false;
     try {
       const channelId = conversation ? resolveConversationChannelId(conversation) : null;
       const response =
@@ -3544,8 +3546,10 @@ export default function Home() {
 
       if (!response.ok) {
         const data = (await response.json().catch(() => null)) as
-          | { error?: string }
+          | { error?: string; code?: string }
           | null;
+        pendingConfirmation = ["MESSAGE_SEND_UNCERTAIN", "MESSAGE_ACCEPTED_PENDING"].includes(data?.code ?? "") ||
+          response.status >= 500 && data?.code !== "MESSAGE_NOT_DISPATCHED";
         const notice = data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir.";
         setAppError(""); setTextDeliveryNotice({ conversationId, message: notice });
         mergeConversation(conversation, "send-message-rollback");
@@ -3560,6 +3564,7 @@ export default function Home() {
       textIntents.complete(conversationId); setTextDeliveryNotice(null); setAppError("");
       return true;
     } catch {
+      pendingConfirmation = true;
       setAppError("");
       setTextDeliveryNotice({ conversationId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
       mergeConversation(conversation, "send-message-rollback");
@@ -3570,11 +3575,21 @@ export default function Home() {
       setOptimisticMessages(current => {
         if (current[historyKey]?.id !== `optimistic-${intentId}`) return current;
         const next = { ...current };
-        delete next[historyKey];
+        if (pendingConfirmation) next[historyKey] = { ...current[historyKey], status: "pending-confirmation" };
+        else delete next[historyKey];
         return next;
       });
     }
     }).catch(() => { setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente."); return false; });
+  }
+
+  function clearPendingTextPreview() {
+    setOptimisticMessages(current => {
+      if (!current[historyKey]) return current;
+      const next = { ...current };
+      delete next[historyKey];
+      return next;
+    });
   }
 
   async function verifyPendingText() {
@@ -3588,6 +3603,7 @@ export default function Home() {
         const data = await response.json().catch(() => null) as { conversation?: ConversationRow; error?: string } | null;
         if (response.ok && data?.conversation) {
           mergeConversation(data.conversation, "manual-text-reconciled"); textIntents.complete(conversationId);
+          clearPendingTextPreview();
           if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
           setTextDeliveryNotice(null); setAppError(""); return true;
         }
@@ -3599,7 +3615,7 @@ export default function Home() {
   function startAnotherTextIntent() {
     const conversationId = selectedConversation?.id;
     if (!conversationId || !window.confirm("A mensagem anterior pode ter sido aceita. Uma nova intenção pode duplicá-la. Continue apenas se deseja um novo envio independente.")) return;
-    try { textIntents.abandon(conversationId); setTextDeliveryNotice(null); setAppError(""); }
+    try { textIntents.abandon(conversationId); clearPendingTextPreview(); setTextDeliveryNotice(null); setAppError(""); }
     catch { setAppError("Aguarde a solicitação em andamento antes de criar outra intenção."); }
   }
   async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false) {
@@ -4598,6 +4614,7 @@ export default function Home() {
           {active === "atendimento" && (
             <div className="min-h-0 flex-1 overflow-hidden">
               <Atendimento
+                key={attendanceUserKey}
                 leftSidebarCollapsed={leftSidebarCollapsed}
                 conversations={conversationList}
                 channels={channels}
@@ -6695,8 +6712,7 @@ function Atendimento({
   const [selectedTemplate, setSelectedTemplate] = useState<WhatsAppTemplateRow | null>(null);
   const [templateValues, setTemplateValues] = useState<string[]>([]);
   const [templateVariableDialogOpen, setTemplateVariableDialogOpen] = useState(false);
-  const [filePreview, setFilePreview] = useState<{ file: File; url?: string } | null>(null);
-  const [audioPreview, setAudioPreview] = useState<{ file: File; url: string } | null>(null);
+  const { filePreview, audioPreview, setFilePreview, setAudioPreview } = useAttendanceAttachments(selectedConversation?.id ?? null);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferSaving, setTransferSaving] = useState(false);
   const [transferError, setTransferError] = useState("");
@@ -6953,10 +6969,10 @@ function Atendimento({
   useEffect(() => {
     return () => {
       clearRecordingTimer();
-      if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
-      if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
+      mediaRecorderRef.current?.stream.getTracks().forEach(track => track.stop());
+      mediaRecorderRef.current = null;
     };
-  }, [audioPreview?.url, filePreview?.url]);
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -7143,6 +7159,8 @@ function Atendimento({
   }
 
   async function startRecording() {
+    const recordingConversationId = selectedConversation?.id;
+    if (!recordingConversationId) return;
     setComposerError("");
     if (!navigator.mediaDevices?.getUserMedia) {
       setComposerError("Este navegador nao suporta gravacao de audio.");
@@ -7151,6 +7169,10 @@ function Atendimento({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (selectedConversationIdRef.current !== recordingConversationId) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       const preferredMimeType = preferredRecordingMimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
       const recorder = new MediaRecorder(
         stream,
@@ -7171,7 +7193,6 @@ function Atendimento({
         stream.getTracks().forEach((track) => track.stop());
         try {
           const file = createRecordedAudioFile(audioChunksRef.current, recorder.mimeType, `audio-${Date.now()}`);
-          if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
           setAudioPreview({ file, url: URL.createObjectURL(file) });
         } catch (error) {
           setAudioPreview(null);
@@ -7221,7 +7242,6 @@ function Atendimento({
       setComposerError("Arquivo acima do limite de 16 MB.");
       return;
     }
-    if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
     setFilePreview({
       file,
       url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined
@@ -7234,8 +7254,6 @@ function Atendimento({
     setComposerError("");
     try {
       await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio);
-      if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
-      if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
       setFilePreview(null);
       setAudioPreview(null);
     } catch (error) {
@@ -9289,7 +9307,7 @@ function ChatBubble({
   const normalizedStatus =
     rawStatus === undefined || rawStatus === ""
       ? "sent"
-      : ["sending", "sent", "delivered", "read", "failed"].includes(rawStatus)
+      : ["sending", "sent", "delivered", "read", "failed", "pending-confirmation"].includes(rawStatus)
         ? rawStatus
         : "unavailable";
   const failed = normalizedStatus === "failed";
@@ -9297,7 +9315,9 @@ function ChatBubble({
   const deliveryLabel =
     normalizedStatus === "sending"
       ? "Enviando..."
-      : failed
+      : normalizedStatus === "pending-confirmation"
+        ? "Aguardando confirmação"
+        : failed
         ? "Falhou"
         : normalizedStatus === "read"
           ? "Visualizada"
@@ -9313,7 +9333,7 @@ function ChatBubble({
         ? AlertTriangle
         : normalizedStatus === "sent"
           ? Check
-          : normalizedStatus === "unavailable"
+          : normalizedStatus === "unavailable" || normalizedStatus === "pending-confirmation"
             ? Clock3
             : CheckCheck;
 
