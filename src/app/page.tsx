@@ -12,6 +12,8 @@ import {
 } from "react";
 import NextImage from "next/image";
 import { useAttendantAvailability } from "./components/use-attendant-availability";
+import { useAttendanceMessageHistory } from "@/components/attendance/useAttendanceMessageHistory";
+import { useAttendanceTimelineScroll } from "@/components/attendance/useAttendanceTimelineScroll";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
@@ -279,6 +281,7 @@ type ConversationRow = {
   aiPaused?: boolean;
   aiLastSuggestion?: string | null;
   unreadCount: number;
+  inboundEventSequence?: string;
   lastMessageAt?: string | null;
   lastMessagePreview?: string | null;
   lastInboundMessageAt?: string | null;
@@ -1595,14 +1598,10 @@ function preserveConversationTimeline(
   previous: ConversationRow | null,
   next: ConversationRow
 ) {
-  if (!previous || previous.id !== next.id) return next;
-  if (next.messages.length > 0 || previous.messages.length === 0) return next;
-
-  return {
-    ...next,
-    lastMessage: next.lastMessage ?? previous.lastMessage,
-    messages: previous.messages
-  };
+  const incoming = { ...next, messages: [], lastMessage: null };
+  if (!previous || previous.id !== next.id || !isOlderReadSnapshot(previous, next)) return incoming;
+  return { ...incoming, inboundEventSequence: previous.inboundEventSequence,
+    lastReadAt: previous.lastReadAt, unreadCount: previous.unreadCount };
 }
 
 function emptyDashboardData(): DashboardData {
@@ -1679,8 +1678,27 @@ export default function Home() {
   const [multicredProducts, setMulticredProducts] = useState<MulticredProductShortcut[]>([]);
   const [multicredClientSearch, setMulticredClientSearch] = useState("");
   const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboardData);
-  const [selectedConversation, setSelectedConversation] =
-    useState<ConversationRow | null>(null);
+  const conversationScopeRef = useRef("");
+  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}` : "";
+  const attendanceUserKey = conversationScopeRef.current;
+  const [selection, setSelection] = useState<{ scope: string; conversation: ConversationRow | null }>({ scope: "", conversation: null });
+  const setSelectedConversation = useCallback((update: React.SetStateAction<ConversationRow | null>) => {
+    const scope = conversationScopeRef.current;
+    setSelection(current => ({ scope, conversation: typeof update === "function" ?
+      update(current.scope === scope ? current.conversation : null) : update }));
+  }, []);
+  const selectedDetail = selection.scope === attendanceUserKey ? selection.conversation : null;
+  const historyId = session && active === "atendimento" ? selectedDetail?.id ?? null : null;
+  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null]) : "";
+  const { loader: messageHistory, snapshot: history } = useAttendanceMessageHistory<ConversationMessageRow>(historyKey, historyId);
+  const [optimisticMessages, setOptimisticMessages] = useState<Record<string, ConversationMessageRow>>({});
+  const optimisticMessage = optimisticMessages[historyKey];
+  const selectedConversation = useMemo(() => {
+    if (!selectedDetail) return null;
+    const timeline = history?.messages ?? selectedDetail.messages;
+    const messages = optimisticMessage && !history?.denied ? [...timeline, optimisticMessage] : timeline;
+    return { ...selectedDetail, messages, lastMessage: messages.at(-1) ?? null };
+  }, [selectedDetail, history?.messages, history?.denied, optimisticMessage]);
   const [highlightedConversationId, setHighlightedConversationId] =
     useState<string | null>(null);
   const [cltDraft, setCltDraft] = useState<CltSimulationDraft | null>(null);
@@ -1692,8 +1710,7 @@ export default function Home() {
     return response.json();
   }));
   const conversationRequestIdRef = useRef(0);
-  const conversationScopeRef = useRef("");
-  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}` : "";
+  const notificationOpenRequestRef = useRef(0);
   const conversationHighlightTimeoutRef = useRef<number | null>(null);
   const conversationSearchSettlingRef = useRef(false);
   const knownNotificationIdsRef = useRef<Set<string>>(new Set());
@@ -1751,6 +1768,7 @@ export default function Home() {
   }
   const detailedSnapshotAcceptanceRef = useRef(createDetailedSnapshotAcceptance());
   const selectedDetailEpochRef = useRef(0);
+  const detailRequestRef = useRef<AbortController | null>(null);
   const [autoDraftDetail, setAutoDraftDetail] = useState<{
     conversation: ConversationRow; epoch: number;
   } | null>(null);
@@ -1887,7 +1905,11 @@ export default function Home() {
     selectedDetailEpochRef.current++;
     selectedConversationRef.current = selectedConversation?.id ?? null;
     autoDraftControllerRef.current?.select(active === "atendimento" ? selectedConversation?.id ?? null : null);
-  }, [selectedConversation?.id, active]);
+    return () => {
+      detailRequestRef.current?.abort();
+      detailRequestRef.current = null;
+    };
+  }, [selectedConversation?.id, active, attendanceUserKey]);
 
   useEffect(() => {
     const suspend = () => autoDraftControllerRef.current?.suspend();
@@ -1896,15 +1918,16 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!autoDraftDetail || autoDraftDetail.epoch !== selectedDetailEpochRef.current ||
+    if (!history?.ready || history.denied || !autoDraftDetail || autoDraftDetail.epoch !== selectedDetailEpochRef.current ||
         autoDraftDetail.conversation.id !== selectedConversation?.id) return;
     autoDraftControllerRef.current?.observe({
       ...autoDraftDetail.conversation,
+      messages: history.messages,
       aiMode: selectedConversation.aiMode,
       aiPaused: Boolean(selectedConversation.aiPaused),
       status: selectedConversation.status
     }, aiSettings.mode, active === "atendimento" && !document.hidden);
-  }, [autoDraftDetail, selectedConversation?.id, selectedConversation?.aiMode,
+  }, [autoDraftDetail, history?.ready, history?.denied, history?.messages, selectedConversation?.id, selectedConversation?.aiMode,
     selectedConversation?.aiPaused, selectedConversation?.status, aiSettings.mode, active]);
 
   useEffect(() => {
@@ -2269,7 +2292,7 @@ export default function Home() {
           if (options.more) setConversationLoadingMore(false); else setConversationLoading(false);
         }
       }
-    }, []
+    }, [setSelectedConversation]
   );
   const handleConversationSearchSettlingChange = useCallback((settling: boolean) => {
     conversationSearchSettlingRef.current = settling;
@@ -2300,7 +2323,7 @@ export default function Home() {
         ? (() => {
             const stableConversation = withStableConversationContactName({
               previous: current,
-              next: conversation,
+              next: preserveConversationTimeline(current, conversation),
               origin: `${origin}:selected-conversation`
             });
             logConversationRenderDebug({
@@ -2341,31 +2364,47 @@ export default function Home() {
         flashConversationHighlight(conversation.id);
       }
 
-      return mergeConversationListItem({ current, conversation, origin });
+      return mergeConversationListItem({ current, conversation: { ...conversation, messages: [] }, origin });
     });
-  }, [flashConversationHighlight]);
+  }, [flashConversationHighlight, setSelectedConversation]);
 
   const refreshConversation = useCallback(
     async (conversationId?: string | null) => {
       const id = conversationId ?? selectedConversationRef.current;
-      if (!id) return null;
+      if (!id || id !== selectedConversationRef.current || detailRequestRef.current) return null;
+      const controller = new AbortController();
+      detailRequestRef.current = controller;
       const ticket = detailedSnapshotAcceptanceRef.current.begin(id, selectedDetailEpochRef.current);
+      const scope = conversationScopeRef.current;
+      try {
+        const response = await fetch(`/api/conversations/${encodeURIComponent(id)}?history=none`, {
+          cache: "no-store", signal: controller.signal
+        });
+        if (scope !== conversationScopeRef.current) return null;
+        if (!response.ok) {
+          if ([401, 403, 404].includes(response.status) && detailedSnapshotAcceptanceRef.current.accept(ticket,
+            selectedConversationRef.current, selectedDetailEpochRef.current)) setSelectedConversation(null);
+          return null;
+        }
 
-      const response = await fetch(`/api/conversations/${id}`);
-      if (!response.ok) return null;
-
-      const data = (await response.json()) as { conversation: ConversationRow };
-      if (!detailedSnapshotAcceptanceRef.current.accept(ticket,
-        selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
-      mergeConversation(data.conversation, "refresh");
-      setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
-      return data.conversation;
+        const data = (await response.json()) as { conversation: ConversationRow };
+        if (scope !== conversationScopeRef.current || data.conversation.id !== id || !detailedSnapshotAcceptanceRef.current.accept(ticket,
+          selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
+        mergeConversation(data.conversation, "refresh");
+        setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
+        return data.conversation;
+      } catch {
+        return null;
+      } finally {
+        if (detailRequestRef.current === controller) detailRequestRef.current = null;
+      }
     },
-    [mergeConversation]
+    [mergeConversation, setSelectedConversation]
   );
 
   const markConversationRead = useCallback(
     async (conversationId: string) => {
+      const scope = conversationScopeRef.current;
       const response = await fetch(`/api/conversations/${conversationId}/read`, {
         method: "POST",
         headers: { "X-Qevora-Read-Ack": "compact-v1" }
@@ -2374,6 +2413,7 @@ export default function Home() {
       if (!response.ok) return null;
 
       const data = (await response.json()) as { readAck?: ConversationReadAck; conversation?: ConversationRow };
+      if (scope !== conversationScopeRef.current) return null;
       if (data.readAck) {
         const ack = data.readAck;
         setSelectedConversation(current => current ? applyConversationReadAck(current, ack) : current);
@@ -2381,7 +2421,7 @@ export default function Home() {
       } else if (data.conversation) mergeConversation(data.conversation, "click-read");
       return data.conversation ?? null;
     },
-    [mergeConversation]
+    [mergeConversation, setSelectedConversation]
   );
 
   const markNotificationsRead = useCallback(
@@ -2414,18 +2454,24 @@ export default function Home() {
 
   const openConversationById = useCallback(
     async (conversationId: string) => {
-      const response = await fetch(`/api/conversations/${conversationId}`);
-
-      if (response.ok) {
+      const request = ++notificationOpenRequestRef.current;
+      const scope = conversationScopeRef.current;
+      try {
+        const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}?history=none`, { cache: "no-store" });
+        if (!response.ok) return;
         const data = (await response.json()) as { conversation: ConversationRow };
+        if (request !== notificationOpenRequestRef.current || scope !== conversationScopeRef.current ||
+          data.conversation.id !== conversationId) return;
         setActive("atendimento");
         mergeConversation(data.conversation, "open-notification");
-        setSelectedConversation(data.conversation);
-        await markConversationRead(conversationId);
-        await markNotificationsRead({ conversationId });
+        setSelectedConversation(current => preserveConversationTimeline(current, data.conversation));
+      } catch {
+        if (request === notificationOpenRequestRef.current && scope === conversationScopeRef.current) {
+          setAppError("Não foi possível abrir a conversa.");
+        }
       }
     },
-    [markConversationRead, markNotificationsRead, mergeConversation]
+    [mergeConversation, setSelectedConversation]
   );
 
   const showDesktopNotification = useCallback((notification: NotificationRow) => {
@@ -2468,6 +2514,7 @@ export default function Home() {
       if (notification.conversationId === selectedConversationRef.current) {
         void markNotificationsRead({ conversationId: notification.conversationId });
         void markConversationRead(notification.conversationId);
+        if (!document.hidden) void messageHistory.load();
         void loadConversations(conversationFilters, { silent: true });
         return;
       }
@@ -2482,6 +2529,7 @@ export default function Home() {
       loadConversations,
       markConversationRead,
       markNotificationsRead,
+      messageHistory,
       playInboundNotificationSound,
       showDesktopNotification
     ]
@@ -2546,13 +2594,10 @@ export default function Home() {
     setDesktopPermission(permission);
   }
 
-  async function handleSelectConversation(conversation: ConversationRow) {
-    setSelectedConversation((current) =>
-      preserveConversationTimeline(current, conversation)
-    );
-    void refreshConversation(conversation.id);
-    void markConversationRead(conversation.id);
-    await markNotificationsRead({ conversationId: conversation.id });
+  function handleSelectConversation(conversation: ConversationRow) {
+    notificationOpenRequestRef.current++;
+    if (selectedConversationRef.current === conversation.id) return;
+    setSelectedConversation(current => preserveConversationTimeline(current, conversation));
   }
 
   async function handleAssignConversation(conversationId: string, userId?: string) {
@@ -2570,7 +2615,6 @@ export default function Home() {
 
     const data = (await response.json()) as { conversation: ConversationRow };
     mergeConversation(data.conversation, "assign");
-    setSelectedConversation(data.conversation);
     if (conversationFilters.assignedTo === "unassigned") {
       setConversationFilters((current) => ({
         ...current,
@@ -2593,7 +2637,6 @@ export default function Home() {
 
     const data = (await response.json()) as { conversation: ConversationRow };
     mergeConversation(data.conversation, "unassign");
-    setSelectedConversation(data.conversation);
     void loadAttendants();
   }
 
@@ -2613,7 +2656,6 @@ export default function Home() {
 
     const data = (await response.json()) as { conversation: ConversationRow };
     mergeConversation(data.conversation, "transfer");
-    setSelectedConversation(data.conversation);
     void loadAttendants();
   }
 
@@ -2694,12 +2736,12 @@ export default function Home() {
       assignedTo: "default"
     });
     mergeConversation(data.conversation, "new-conversation");
-    setSelectedConversation(data.conversation);
+    notificationOpenRequestRef.current++;
+    setSelectedConversation(current => preserveConversationTimeline(current, data.conversation));
     setNewConversationOpen(false);
     setNewConversationForm({ search: "", contactId: "", name: "", phone: "", cpf: "", channelId: "" });
     setNewConversationSaving(false);
     void loadContacts(contactFilters);
-    void markConversationRead(data.conversation.id);
   }
 
   useEffect(() => {
@@ -3451,19 +3493,10 @@ export default function Home() {
         status: "sending",
         replyTo: optimisticReply
       },
-      messages: [
-        ...conversation.messages,
-        {
-          id: `optimistic-${intentId}`,
-          direction: "outbound",
-          body: messageBody,
-          createdAt: now,
-          status: "sending",
-          replyTo: optimisticReply
-        }
-      ]
+      messages: []
     };
 
+    if (historyKey) setOptimisticMessages(current => ({ ...current, [historyKey]: optimisticConversation.lastMessage! }));
     mergeConversation(optimisticConversation, "send-message-optimistic");
 
     try {
@@ -3500,11 +3533,13 @@ export default function Home() {
         setAppError(""); setTextDeliveryNotice({ conversationId, message: notice });
         mergeConversation(conversation, "send-message-rollback");
         await refreshConversation(conversationId);
+        if (selectedConversationRef.current === conversationId) void messageHistory.load();
         return false;
       }
 
       const data = (await response.json()) as { conversation: ConversationRow };
       mergeConversation(data.conversation, "send-message-response");
+      if (selectedConversationRef.current === conversationId) void messageHistory.load();
       textIntents.complete(conversationId); setTextDeliveryNotice(null); setAppError("");
       return true;
     } catch {
@@ -3512,7 +3547,15 @@ export default function Home() {
       setTextDeliveryNotice({ conversationId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
       mergeConversation(conversation, "send-message-rollback");
       await refreshConversation(conversationId);
+      if (selectedConversationRef.current === conversationId) void messageHistory.load();
       return false;
+    } finally {
+      setOptimisticMessages(current => {
+        if (current[historyKey]?.id !== `optimistic-${intentId}`) return current;
+        const next = { ...current };
+        delete next[historyKey];
+        return next;
+      });
     }
     }).catch(() => { setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente."); return false; });
   }
@@ -3528,6 +3571,7 @@ export default function Home() {
         const data = await response.json().catch(() => null) as { conversation?: ConversationRow; error?: string } | null;
         if (response.ok && data?.conversation) {
           mergeConversation(data.conversation, "manual-text-reconciled"); textIntents.complete(conversationId);
+          if (selectedConversationRef.current === conversationId) void messageHistory.load();
           setTextDeliveryNotice(null); setAppError(""); return true;
         }
         setTextDeliveryNotice({ conversationId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." }); return false;
@@ -3561,6 +3605,7 @@ export default function Home() {
 
     const data = (await response.json()) as { conversation: ConversationRow };
     mergeConversation(data.conversation, "send-media-response");
+    if (selectedConversationRef.current === conversationId) void messageHistory.load();
   }
 
   async function handleLoadTemplates(conversationId: string) {
@@ -3596,6 +3641,7 @@ export default function Home() {
 
     const data = (await response.json()) as { conversation: ConversationRow };
     mergeConversation(data.conversation, "send-template-response");
+    if (selectedConversationRef.current === conversationId) void messageHistory.load();
   }
 
   async function handleAddConversationTags(conversationId: string, tagIds: string[]) {
@@ -4123,18 +4169,27 @@ export default function Home() {
   useEffect(() => {
     if (!session || active !== "atendimento") return;
 
-    const interval = window.setInterval(() => {
+    const refresh = () => {
+      if (document.hidden) return;
       void refreshConversation();
-
-      if (document.hidden || conversationSearchSettlingRef.current) {
-        return;
+      void messageHistory.load();
+    };
+    const interval = window.setInterval(() => {
+      refresh();
+      if (!document.hidden && !conversationSearchSettlingRef.current) {
+        void loadConversations(conversationFilters, { silent: true });
       }
-
-      void loadConversations(conversationFilters, { silent: true });
     }, 3000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [active, conversationFilters, loadConversations, messageHistory, refreshConversation, session]);
 
-    return () => window.clearInterval(interval);
-  }, [active, conversationFilters, loadConversations, refreshConversation, session]);
+  useEffect(() => {
+    if (historyId && !document.hidden) void refreshConversation(historyId);
+  }, [historyId, historyKey, refreshConversation]);
 
   useEffect(() => {
     if (!session) return;
@@ -4563,6 +4618,9 @@ export default function Home() {
                   await openConversationById(metaConversationId);
                 }}
                 selectedConversation={selectedConversation}
+                messageHistory={history}
+                onLoadOlderMessages={() => void messageHistory.load("older")}
+                onRetryMessages={() => void messageHistory.load(history?.error ?? "initial")}
                 highlightedConversationId={highlightedConversationId}
                 onFiltersChange={setConversationFilters}
                 onSearchSettlingChange={handleConversationSearchSettlingChange}
@@ -6530,6 +6588,9 @@ function Atendimento({
   loading,
   hasMore, loadingMore, pageError, onLoadMore, onRetryList, onCanaryStarted,
   selectedConversation,
+  messageHistory,
+  onLoadOlderMessages,
+  onRetryMessages,
   highlightedConversationId,
   onFiltersChange,
   onSearchSettlingChange,
@@ -6570,6 +6631,9 @@ function Atendimento({
   hasMore: boolean; loadingMore: boolean; pageError: string; onLoadMore: () => void; onRetryList: () => void;
   onCanaryStarted: (metaConversationId: string) => Promise<void>;
   selectedConversation: ConversationRow | null;
+  messageHistory: { ready: boolean; hasOlder: boolean; denied: boolean; busy: string | null; error: string | null } | null;
+  onLoadOlderMessages: () => void;
+  onRetryMessages: () => void;
   highlightedConversationId?: string | null;
   onFiltersChange: (filters: { search: string; status: string; tagIds: string[]; assignedTo: string }) => void;
   onSearchSettlingChange?: (settling: boolean) => void;
@@ -6669,7 +6733,9 @@ function Atendimento({
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [copyToast, setCopyToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const { viewport, onScroll: onTimelineScroll } = useAttendanceTimelineScroll(
+    selectedConversation?.id, selectedConversation?.messages, mobileConversationOpen
+  );
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const mobileInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -6684,10 +6750,6 @@ function Atendimento({
   const opportunityRequestIdRef = useRef(0);
   const copyToastTimeoutRef = useRef<number | null>(null);
   const activeConversationId = selectedConversation?.id ?? null;
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ block: "end" });
-  }, [selectedConversation?.id, selectedConversation?.messages.length]);
 
   useEffect(() => {
     setFollowUpSuccess("");
@@ -8117,7 +8179,25 @@ function Atendimento({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain bg-[linear-gradient(180deg,#FFFFFF_0%,#F8FAFC_100%)] p-5">
+        <div ref={viewport} onScroll={onTimelineScroll}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain [overflow-anchor:none] bg-[linear-gradient(180deg,#FFFFFF_0%,#F8FAFC_100%)] p-5">
+          {selectedConversation && messageHistory && (
+            <div className="text-center text-sm text-slate-600">
+              {messageHistory.denied ? <p role="status">Histórico indisponível para esta conversa.</p> : messageHistory.error ? (
+                <button type="button" onClick={onRetryMessages} disabled={Boolean(messageHistory.busy)}
+                  className="rounded-full border border-line bg-white px-4 py-1.5 font-semibold hover:bg-slate-50">
+                  Tentar carregar mensagens novamente
+                </button>
+              ) : messageHistory.hasOlder ? (
+                <button type="button" onClick={onLoadOlderMessages} disabled={Boolean(messageHistory.busy)}
+                  className="rounded-full border border-line bg-white px-4 py-1.5 font-semibold hover:bg-slate-50 disabled:opacity-60">
+                  {messageHistory.busy === "older" ? "Carregando mensagens anteriores…" : "Carregar mensagens anteriores"}
+                </button>
+              ) : !messageHistory.ready ? <p role="status">Carregando mensagens…</p> : !selectedConversation.messages.length ? (
+                <p>Nenhuma mensagem nesta conversa.</p>
+              ) : null}
+            </div>
+          )}
           {!selectedConversation && (
             <div className="grid h-80 place-items-center text-center text-sm text-slate-500">
               <div>
@@ -8138,7 +8218,7 @@ function Atendimento({
             const isRetryingMessage = retryingMessageId === item.id;
 
             return (
-              <div key={item.id} className="space-y-3">
+              <div key={item.id} data-message-id={item.id} className="space-y-3">
                 {shouldShowTimelineDateSeparator(item, previousMessage) && (
                   <TimelineDateDivider date={item.createdAt} />
                 )}
@@ -8227,7 +8307,6 @@ function Atendimento({
               </div>
             );
           })}
-          <div ref={chatEndRef} />
         </div>
 
         <form className="shrink-0 border-t border-slate-200 bg-white px-2 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
