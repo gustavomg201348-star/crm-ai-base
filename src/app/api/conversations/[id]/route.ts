@@ -2,12 +2,12 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import {
   conversationInclude,
-  mapConversation,
-  type ConversationStatus
+  mapConversation
 } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { canAccessConversation } from "@/lib/permissions";
 import { updateConversationStatus, ConversationStatusError } from "@/lib/conversation-status.service";
+import { InvalidConversationStatusInput, parseConversationStatusPatch } from "@/lib/conversation-status-contract";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -71,20 +71,16 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: "Conversa atribuida a outro atendente." }, { status: 403 });
     }
 
-    const body = (await request.json().catch(() => null)) as
-      | {
-          status?: ConversationStatus;
-          summary?: string | null;
-        }
-      | null;
+    const body = parseConversationStatusPatch(await request.json().catch(() => null));
 
     const conversation = await updateConversationStatus({
       db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite"
     }, { companyId: session.companyId, conversationId: existing.id, actorUserId: session.id,
-      status: body?.status, summary: body?.summary });
+      ...body });
 
     return NextResponse.json({ conversation: mapConversation(conversation) });
   } catch (error) {
+    if (error instanceof InvalidConversationStatusInput) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof ConversationStatusError) return NextResponse.json({ error: error.message }, { status: error.status });
     return NextResponse.json(
       { error: "Nao foi possivel atualizar conversa." },

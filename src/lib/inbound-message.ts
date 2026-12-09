@@ -418,13 +418,18 @@ export async function processInboundMessage({
   }
 
   const receivedAt = new Date();
+  // Receipt metadata may finish after a human resolved the selected conversation.
+  // Never reopen that row from an old inbound snapshot; normal selection/create stays unchanged.
+  if (!chatbotHandled) await prisma.conversation.updateMany({
+    where: { id: conversation.id, contact: { companyId }, status: { in: ["OPEN", "PENDING", "BOT", "SOLD"] } },
+    data: { status: "PENDING" }
+  });
   const updated = await prisma.conversation.update({
     where: { id: conversation.id },
     data: {
       lastMessageAt: receivedAt,
       lastMessagePreview: messageBody,
       lastInboundMessageAt: receivedAt,
-      ...(chatbotHandled ? {} : { status: "PENDING" }),
       updatedAt: receivedAt
     },
     include: conversationInclude

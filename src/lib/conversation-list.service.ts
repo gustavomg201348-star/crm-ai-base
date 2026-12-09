@@ -5,6 +5,7 @@ import type { SessionUser } from "./auth";
 import { OPEN_CREDIT_CONVERSATION_CHANNEL } from "./conversation-channel.service";
 import { conversationVisibilityWhere, isAdmin } from "./permissions";
 import { conversationListSelect, mapConversationListItem } from "./conversations";
+import { isConversationStatus } from "./conversation-status-contract";
 
 class InvalidPagination extends Error {}
 type Position = { at: string; id: string };
@@ -40,6 +41,7 @@ export function conversationListQuery(session: SessionUser, params: URLSearchPar
   const limit = Math.min(100, value === null ? 100 : Number(value));
   const search = params.get("search")?.trim() ?? "";
   const status = params.get("status") ?? "OPEN";
+  if (params.getAll("status").length > 1 || status !== "ALL" && !isConversationStatus(status)) throw new InvalidPagination();
   const assignedTo = params.get("assignedTo")?.trim() ?? "";
   const tagIds = Array.from(new Set(params.getAll("tagId").concat(params.get("tagIds")?.split(",") ?? [])
     .map(x => x.trim()).filter(Boolean))).sort();

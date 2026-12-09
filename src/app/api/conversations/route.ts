@@ -11,6 +11,7 @@ import { findOrCreateConversationForChannel } from "@/lib/conversation-lifecycle
 import { prisma } from "@/lib/db";
 import { maybeAutoAssignConversation } from "@/lib/lead-assignment";
 import { isAdmin } from "@/lib/permissions";
+import { isConversationStatus, InvalidConversationStatusInput } from "@/lib/conversation-status-contract";
 import {
   findContactPhoneIdentityMatch,
   getContactNormalizedPhone,
@@ -33,7 +34,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
     }
 
-    const body = (await request.json().catch(() => null)) as
+    const parsed: unknown = await request.json().catch(() => null);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+      || Object.hasOwn(parsed, "status") && !isConversationStatus((parsed as Record<string, unknown>).status)) {
+      return NextResponse.json({ error: "Estado de conversa invalido." }, { status: 400 });
+    }
+    const body = parsed as
       | {
           contactId?: string;
           name?: string;
@@ -252,7 +258,8 @@ export async function POST(request: NextRequest) {
       { conversation: mapConversation(finalConversation ?? conversation) },
       { status: 201 }
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidConversationStatusInput) return NextResponse.json({ error: error.message }, { status: 400 });
     return NextResponse.json(
       { error: "Nao foi possivel criar conversa." },
       { status: 500 }

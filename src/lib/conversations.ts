@@ -1,7 +1,8 @@
 import type { Prisma } from "@prisma/client";
 import { mapQuotedReply } from "@/lib/message-reply";
 
-export type ConversationStatus = "OPEN" | "PENDING" | "BOT" | "SOLD" | "RESOLVED";
+import type { ConversationStatus } from "./conversation-status-contract";
+export type { ConversationStatus } from "./conversation-status-contract";
 
 export const conversationInclude = {
   contact: {
