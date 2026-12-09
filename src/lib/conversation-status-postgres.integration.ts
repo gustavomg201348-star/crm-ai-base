@@ -140,6 +140,19 @@ test("reopen never revives sessions, old generations or automatic AI", async () 
   assert.equal(calls, 0);
 });
 
+test("all existing non-resolved lanes reopen only human authority, never a closed chatbot session", async () => {
+  const f = await fixture(); await f.close();
+  const closed = await db.chatbotSession.findUniqueOrThrow({ where: { id: f.session.id } });
+  for (const status of ["OPEN", "PENDING", "BOT", "SOLD"] as const) {
+    await updateConversationStatus(database, { companyId: f.company.id, conversationId: f.conversation.id, actorUserId: f.admin.id, status });
+    assert.equal((await authority.get(f.scope))!.state, "HUMAN_QUEUE");
+    const conversation = await db.conversation.findUniqueOrThrow({ where: { id: f.conversation.id } });
+    assert.equal(conversation.status, status); assert.equal(conversation.aiPaused, true);
+    assert.deepEqual(await db.chatbotSession.findUniqueOrThrow({ where: { id: closed.id } }), closed);
+    await f.close();
+  }
+});
+
 test("an AI reply prepared before closure cannot dispatch after closure/reopen even with permissive policy", async () => {
   const f = await fixture("AI");
   const { prepareAutomaticAiDispatch } = await import("./automatic-ai-dispatch");

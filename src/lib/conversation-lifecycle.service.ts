@@ -4,6 +4,7 @@ import {
   formatConversationChannel
 } from "@/lib/conversation-channel.service";
 import { prisma } from "@/lib/db";
+import { isConversationStatus, InvalidConversationStatusInput, type ConversationStatus } from "./conversation-status-contract";
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 type FindOrCreateConversationForChannelOptions = {
@@ -12,7 +13,7 @@ type FindOrCreateConversationForChannelOptions = {
   contactId: string;
   channelId: string;
   agentId?: string | null;
-  status?: string;
+  status?: ConversationStatus;
   summary?: string | null;
   statuses?: string[];
   include?: Prisma.ConversationInclude;
@@ -72,6 +73,7 @@ export async function findOrCreateConversationForChannel({
   orderBy,
   withCreated = false
 }: FindOrCreateConversationForChannelOptions | FindOrCreateConversationForChannelWithCreatedOptions) {
+  if (!isConversationStatus(status)) throw new InvalidConversationStatusInput();
   const existing = await findOpenConversationForContactChannel({
     db,
     companyId,

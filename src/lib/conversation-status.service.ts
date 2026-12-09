@@ -4,6 +4,7 @@ import { conversationInclude } from "./conversations";
 import { authorityStorage, type AuthorityDatabase } from "./conversation-authority-storage";
 import { conversationAuthorityTransactionCore } from "./conversation-authority.service";
 import { authorityScope, requireReference } from "./conversation-authority-contract";
+import { isConversationStatus } from "./conversation-status-contract";
 
 export class ConversationStatusError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -16,7 +17,7 @@ export function updateConversationStatus(database: AuthorityDatabase, input: {
 }) {
   input = { ...input };
   for (const value of [input.companyId, input.conversationId, input.actorUserId]) requireReference(value);
-  if (input.status !== undefined && !["OPEN", "PENDING", "BOT", "SOLD", "RESOLVED"].includes(input.status) ||
+  if (input.status !== undefined && !isConversationStatus(input.status) ||
       input.summary !== undefined && input.summary !== null && typeof input.summary !== "string") {
     throw new ConversationStatusError(400, "Atualizacao de conversa invalida.");
   }
@@ -34,6 +35,8 @@ export function updateConversationStatus(database: AuthorityDatabase, input: {
     if (actor.role === "AGENT" && conversation.agentId && conversation.agentId !== actor.id) {
       throw new ConversationStatusError(403, "Conversa atribuida a outro atendente.");
     }
+    if (input.status === undefined && input.summary === undefined) return tx.conversation.findUniqueOrThrow({
+      where: { id: conversation.id }, include: conversationInclude });
     const closing = input.status === "RESOLVED";
     let pauseAutomation = closing;
     if (input.status !== undefined) {
