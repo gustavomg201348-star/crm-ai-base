@@ -119,7 +119,7 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
           await tx.conversation.updateMany({ where: { id: c.id, status: "PENDING" }, data: { status: "OPEN" } });
           await tx.conversation.update({ where: { id: c.id }, data: {
           ...(c.agentId || !snapshot.assignAgent || c.updatedAt > sentAt ? {} : { agent: { connect: { id: current.actorUserId } } }),
-          unreadCount: 0, lastReadAt: sentAt, lastMessageAt: sentAt,
+          lastMessageAt: sentAt,
           lastMessagePreview: current.body, contact: { update: { lastMessage: current.body } } } });
         }
         await tx.manualTextSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });

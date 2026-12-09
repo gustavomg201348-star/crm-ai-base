@@ -6,6 +6,8 @@ import { findOrCreateConversationForChannel } from "@/lib/conversation-lifecycle
 import { renderCampaignMessage } from "@/lib/contact-import.service";
 import { prisma } from "@/lib/db";
 import { buildCampaignDeliveryScope } from "@/lib/webhook-delivery-scope";
+import { inboundEventTransaction } from "./conversation-inbound-event";
+import { appendDeliveryFailure, nextDeliveryStatus, normalizeDeliveryStatus } from "./delivery-status-policy";
 import {
   readMetaMessageId,
   MetaMediaUploadError,
@@ -290,21 +292,21 @@ async function findOrCreateCampaignConversation({
   });
 }
 
-async function refreshCampaignCounters(campaignId: string) {
+async function refreshCampaignCountersInTransaction(tx: Prisma.TransactionClient, campaignId: string) {
   const [sent, delivered, failed, total] = await Promise.all([
-    prisma.campaignRecipient.count({
+    tx.campaignRecipient.count({
       where: { campaignId, status: { in: ["SENT", "DELIVERED"] } }
     }),
-    prisma.campaignRecipient.count({ where: { campaignId, status: "DELIVERED" } }),
-    prisma.campaignRecipient.count({ where: { campaignId, status: "FAILED" } }),
-    prisma.campaignRecipient.count({ where: { campaignId } })
+    tx.campaignRecipient.count({ where: { campaignId, status: "DELIVERED" } }),
+    tx.campaignRecipient.count({ where: { campaignId, status: "FAILED" } }),
+    tx.campaignRecipient.count({ where: { campaignId } })
   ]);
 
-  const campaign = await prisma.campaign.findUnique({
+  const campaign = await tx.campaign.findUnique({
     where: { id: campaignId },
-    select: { status: true }
+    select: { status: true, finishedAt: true }
   });
-  if (campaign?.status === "PAUSED" || campaign?.status === "CANCELED") return;
+  const preserveStatus = campaign?.status === "PAUSED" || campaign?.status === "CANCELED";
 
   const completed = sent + failed >= total;
   const status = completed
@@ -315,16 +317,23 @@ async function refreshCampaignCounters(campaignId: string) {
         : "COMPLETED"
     : "SENDING";
 
-  await prisma.campaign.update({
+  await tx.campaign.update({
     where: { id: campaignId },
     data: {
       sent,
       delivered,
       failed,
       total,
-      status,
-      ...(completed ? { finishedAt: new Date() } : {})
+      ...(!preserveStatus ? { status } : {}),
+      ...(completed && !preserveStatus && !campaign?.finishedAt ? { finishedAt: new Date() } : {})
     }
+  });
+}
+
+async function refreshCampaignCounters(campaignId: string) {
+  return inboundEventTransaction(prisma, async tx => {
+    await tx.$executeRaw`UPDATE "Campaign" SET id=id WHERE id=${campaignId}`;
+    return refreshCampaignCountersInTransaction(tx, campaignId);
   });
 }
 
@@ -568,8 +577,6 @@ export async function processCampaign(campaignId: string) {
         await tx.conversation.update({
           where: { id: conversation.id },
           data: {
-            unreadCount: 0,
-            lastReadAt: sentAt,
             lastMessageAt: sentAt,
             lastMessagePreview: historyBody,
             updatedAt: sentAt
@@ -649,37 +656,31 @@ export async function updateCampaignDeliveryStatus({
   status: string;
   errorCode?: string | null;
   errorMessage?: string | null;
-}) {
-  const mappedStatus =
-    status === "delivered" || status === "read"
-      ? "DELIVERED"
-      : status === "failed"
-        ? "FAILED"
-        : status === "sent"
-          ? "SENT"
-          : null;
-
-  if (!mappedStatus) return null;
-
-  const recipient = await prisma.campaignRecipient.findFirst({
-    where: buildCampaignDeliveryScope({ companyId, channelId, providerMessageId })
+}, db: PrismaClient = prisma) {
+  const normalized = normalizeDeliveryStatus(status), at = new Date();
+  if (!["sent", "delivered", "read", "failed"].includes(normalized)) return null;
+  return inboundEventTransaction(db, async tx => {
+    const recipient = await tx.campaignRecipient.findFirst({
+      where: buildCampaignDeliveryScope({ companyId, channelId, providerMessageId })
+    });
+    if (!recipient) return null;
+    // Serialize receipt + aggregate per campaign, without locking other campaigns.
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`UPDATE "Campaign" SET id=id
+      WHERE id=${recipient.campaignId} AND "companyId"=${companyId} AND "channelId"=${channelId} RETURNING id`;
+    if (!locked.length) return null;
+    const next = nextDeliveryStatus(recipient.deliveredAt ? "delivered" : recipient.status, status, null);
+    const mappedStatus = next === "read" ? "DELIVERED" : next.toUpperCase();
+    const failure = normalized === "failed";
+    const detail = failure ? appendDeliveryFailure(recipient.errorMessage ?? "", status, errorCode, errorMessage).trim() : recipient.errorMessage;
+    const firstDelivery = (normalized === "read" || normalized === "delivered") && !recipient.deliveredAt;
+    const firstFailure = failure && !recipient.failedAt;
+    const code = recipient.errorCode ?? (failure ? errorCode ?? null : null);
+    if (recipient.status === mappedStatus && detail === recipient.errorMessage && code === recipient.errorCode && !firstDelivery && !firstFailure) return null;
+    const updated = await tx.campaignRecipient.update({ where: { id: recipient.id }, data: {
+      status: mappedStatus, errorCode: code, errorMessage: detail,
+      ...(firstDelivery ? { deliveredAt: at } : {}), ...(firstFailure ? { failedAt: at } : {})
+    } });
+    await refreshCampaignCountersInTransaction(tx, updated.campaignId);
+    return updated;
   });
-
-  if (!recipient) return null;
-
-  if (recipient.status === mappedStatus) return null;
-
-  const updated = await prisma.campaignRecipient.update({
-    where: { id: recipient.id },
-    data: {
-      status: mappedStatus,
-      errorCode,
-      errorMessage,
-      ...(mappedStatus === "DELIVERED" ? { deliveredAt: new Date() } : {}),
-      ...(mappedStatus === "FAILED" ? { failedAt: new Date() } : {})
-    }
-  });
-
-  await refreshCampaignCounters(updated.campaignId);
-  return updated;
 }

@@ -211,8 +211,10 @@ test("fixture cross-tenant de Campaign B nao satisfaz escopo do Channel A", () =
 test("status duplicado possui guards idempotentes", () => {
   const messageSource = readFileSync("src/lib/message-delivery.ts", "utf8");
   const campaignSource = readFileSync("src/lib/campaigns.ts", "utf8");
-  assert.match(messageSource, /status: \{ not: normalizedStatus \}/);
-  assert.match(campaignSource, /recipient\.status === mappedStatus\) return null/);
+  assert.match(messageSource, /nextDeliveryStatus\(message.status, status, message.readAt\)/);
+  assert.match(messageSource, /status: message.status, readAt: message.readAt, body: message.body/);
+  assert.match(messageSource, /nextStatus === message.status && nextBody === message.body && !firstRead\) continue/);
+  assert.match(campaignSource, /recipient.status === mappedStatus[\s\S]*!firstDelivery && !firstFailure\) return null/);
 });
 
 test("status duplicado e no-op ate o Channel", async () => {

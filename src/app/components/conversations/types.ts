@@ -40,6 +40,7 @@ export type ConversationRow = {
   aiPaused?: boolean;
   aiLastSuggestion?: string | null;
   unreadCount: number;
+  inboundEventSequence?: string;
   lastMessageAt?: string | null;
   lastMessagePreview?: string | null;
   lastInboundMessageAt?: string | null;

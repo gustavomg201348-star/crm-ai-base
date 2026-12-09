@@ -10,19 +10,15 @@ export async function GET(request: NextRequest) {
     if (!session) return response;
 
     const attendants = await listAttendants(session.companyId);
-    return NextResponse.json({ attendants });
+    return NextResponse.json({ attendants }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    const { session } = await getSessionOrUnauthorized(request);
-
     safeLogError("http-api", error, {
       route: "/api/users/attendants",
       method: "GET",
-      companyId: session?.companyId,
-      currentUserId: session?.id,
       publicErrorCode: "INTERNAL_ERROR",
-      status: 500
+      status: 503
     });
 
-    return publicErrorResponse({ code: "INTERNAL_ERROR", status: 500 });
+    return publicErrorResponse({ code: "INTERNAL_ERROR", status: 503 });
   }
 }

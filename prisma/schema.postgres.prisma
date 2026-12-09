@@ -1532,6 +1532,7 @@ model Message {
   @@unique([id, conversationId])
 
   @@index([conversationId, createdAt])
+  @@index([conversationId, direction, readAt])
   @@index([replyToMessageId])
   @@index([replyToProviderMessageId])
   @@index([status])

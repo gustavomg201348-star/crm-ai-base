@@ -1,4 +1,4 @@
-import type { UserAvailability } from "@prisma/client";
+export { setAttendantStatus, getAttendantStatus } from "./attendant-availability";
 import { conversationInclude, mapConversation } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { randomUUID } from "node:crypto";
@@ -39,30 +39,13 @@ export const defaultLeadAssignmentSettings = {
 
 const globalForLeadAssignment = globalThis as typeof globalThis & {
   crmLeadAssignmentSettings?: Map<string, LeadAssignmentSettings>;
-  crmUserAvailability?: Map<string, {
-    userId: string;
-    companyId: string;
-    status: AvailabilityStatus;
-    lastSeenAt: Date;
-    updatedAt: Date;
-  }>;
 };
 
 const memorySettings =
   globalForLeadAssignment.crmLeadAssignmentSettings ??
   new Map<string, LeadAssignmentSettings>();
-const memoryAvailability =
-  globalForLeadAssignment.crmUserAvailability ??
-  new Map<string, {
-    userId: string;
-    companyId: string;
-    status: AvailabilityStatus;
-    lastSeenAt: Date;
-    updatedAt: Date;
-  }>();
-
 globalForLeadAssignment.crmLeadAssignmentSettings = memorySettings;
-globalForLeadAssignment.crmUserAvailability = memoryAvailability;
+
 
 type LeadAssignmentSettings = typeof defaultLeadAssignmentSettings;
 
@@ -170,17 +153,8 @@ export async function updateLeadAssignmentSettings({
 }
 
 async function getAvailabilityMap(companyId: string, database: Pick<AuthorityTx, "userAvailability"> = prisma) {
-  try {
-    const rows = await database.userAvailability.findMany({ where: { companyId } });
-    return new Map(rows.map((row) => [row.userId, row]));
-  } catch (error) {
-    if (database !== prisma) throw error; // Never assign from stale in-memory presence after a database failure.
-    return new Map(
-      Array.from(memoryAvailability.values())
-        .filter((row) => row.companyId === companyId)
-        .map((row) => [row.userId, row as unknown as UserAvailability])
-    );
-  }
+  const rows = await database.userAvailability.findMany({ where: { companyId } });
+  return new Map(rows.map(row => [row.userId, row]));
 }
 
 export async function listAttendants(companyId: string, database: Pick<AuthorityTx, "user" | "userAvailability" | "conversation"> = prisma) {
@@ -213,52 +187,10 @@ export async function listAttendants(companyId: string, database: Pick<Authority
       role: user.role,
       availabilityStatus: normalizeAvailabilityStatus(availability?.status),
       lastSeenAt: availability?.lastSeenAt ?? null,
+      availabilityUpdatedAt: availability?.updatedAt.toISOString() ?? null,
       openConversations: workloadMap.get(user.id) ?? 0
     };
   });
-}
-
-export async function setAttendantStatus({
-  companyId,
-  userId,
-  status
-}: {
-  companyId: string;
-  userId: string;
-  status: AvailabilityStatus;
-}) {
-  const normalized = normalizeAvailabilityStatus(status);
-
-  try {
-    const availability = await prisma.userAvailability.upsert({
-      where: { userId },
-      update: { status: normalized, lastSeenAt: new Date() },
-      create: { userId, companyId, status: normalized, lastSeenAt: new Date() }
-    });
-
-    return {
-      userId,
-      availabilityStatus: normalizeAvailabilityStatus(availability.status),
-      lastSeenAt: availability.lastSeenAt,
-      fallback: false
-    };
-  } catch {
-    const now = new Date();
-    memoryAvailability.set(userId, {
-      userId,
-      companyId,
-      status: normalized,
-      lastSeenAt: now,
-      updatedAt: now
-    });
-
-    return {
-      userId,
-      availabilityStatus: normalized,
-      lastSeenAt: now,
-      fallback: true
-    };
-  }
 }
 
 async function createAssignmentHistory(

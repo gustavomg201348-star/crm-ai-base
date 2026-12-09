@@ -1,5 +1,9 @@
 import { prisma } from "@/lib/db";
 import { buildMessageDeliveryScope } from "@/lib/webhook-delivery-scope";
+import type { PrismaClient } from "@prisma/client";
+import { inboundEventTransaction } from "./conversation-inbound-event";
+import { appendDeliveryFailure, nextDeliveryStatus, normalizeDeliveryStatus } from "./delivery-status-policy";
+export { normalizeDeliveryStatus } from "./delivery-status-policy";
 
 export type FailedOutboundMessageDb = {
   conversation: {
@@ -16,65 +20,44 @@ export type FailedOutboundMessageDb = {
   ): Promise<T>;
 };
 
-const statusMap: Record<string, string> = {
-  sent: "sent",
-  delivered: "delivered",
-  read: "read",
-  failed: "failed",
-  deleted: "failed",
-  warning: "failed"
-};
-
-export function normalizeDeliveryStatus(status: string) {
-  return statusMap[status.toLowerCase()] ?? status.toLowerCase();
-}
-
 export async function updateMessageDeliveryStatus({
   companyId,
   channelId,
   providerMessageId,
   status,
-  errorMessage
+  errorMessage,
+  errorCode
 }: {
   companyId: string;
   channelId: string;
   providerMessageId: string;
   status: string;
   errorMessage?: string | null;
-}) {
+  errorCode?: string | null;
+}, db: PrismaClient = prisma) {
   const normalizedStatus = normalizeDeliveryStatus(status);
   const statusAt = new Date();
   const scopedWhere = buildMessageDeliveryScope({ companyId, channelId, providerMessageId });
-  const failedMessages = normalizedStatus === "failed" && errorMessage
-    ? await prisma.message.findMany({
-        where: { ...scopedWhere, status: { not: normalizedStatus },
-          NOT: { inboundEvent: { is: { provenanceKind: "META_WEBHOOK_HMAC_SHA256_VERIFIED", provenanceVersion: 1 } } } },
-        select: { id: true, body: true }
-      })
-    : [];
-
-  const updated = await prisma.message.updateMany({
-    where: { ...scopedWhere, status: { not: normalizedStatus } },
-    data: {
-      status: normalizedStatus,
-      ...(normalizedStatus === "read" ? { readAt: statusAt } : {})
+  if (!["sent", "delivered", "read", "failed"].includes(normalizedStatus)) return 0;
+  return inboundEventTransaction(db, async tx => {
+    // Provider receipts concern outbound delivery, never the operator's inbox-read state.
+    const messages: Array<{ id: string; status: string; readAt: Date | null; body?: string }> = await tx.message.findMany({
+      where: { ...scopedWhere, direction: "outbound" },
+      select: { id: true, status: true, readAt: true, body: normalizedStatus === "failed" } });
+    let changed = 0;
+    for (const message of messages) {
+      const nextStatus = nextDeliveryStatus(message.status, status, message.readAt);
+      const nextBody = message.body === undefined ? undefined : appendDeliveryFailure(message.body, status, errorCode, errorMessage);
+      const firstRead = normalizedStatus === "read" && message.readAt === null;
+      if (nextStatus === message.status && nextBody === message.body && !firstRead) continue;
+      const updated = await tx.message.updateMany({ where: { ...scopedWhere, id: message.id, direction: "outbound",
+        status: message.status, readAt: message.readAt, body: message.body }, data: {
+        status: nextStatus, ...(nextBody !== message.body ? { body: nextBody } : {}), ...(firstRead ? { readAt: statusAt } : {})
+      } });
+      changed += updated.count;
     }
+    return changed;
   });
-
-  if (failedMessages.length) {
-    await Promise.all(
-      failedMessages
-        .filter((message) => !message.body.includes("Falha:"))
-        .map((message) =>
-          prisma.message.update({
-            where: { id: message.id },
-            data: { body: `${message.body}\n\nFalha: ${errorMessage}`.trim() }
-          })
-        )
-    );
-  }
-
-  return updated.count;
 }
 
 export async function saveFailedOutboundMessage({

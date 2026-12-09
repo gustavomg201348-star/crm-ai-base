@@ -261,8 +261,9 @@ async function main() {
       where: { companyId: company.id },
     });
     for (const status of ["ONLINE", "PAUSED", "OFFLINE", "BUSY"]) {
+      const observed = await (await presence.GET(req("/api/users/" + agent.id + "/status", supervisor), ctx(agent.id))).json();
       const r = await presence.PATCH(
-        req("/api/users/" + agent.id + "/status", supervisor, { status }),
+        req("/api/users/" + agent.id + "/status", supervisor, { status, expectedUpdatedAt: observed.status.updatedAt }),
         ctx(agent.id),
       );
       assert.equal(r.status, 200);
@@ -280,6 +281,7 @@ async function main() {
         await presence.PATCH(
           req("/api/users/" + admin.id + "/status", agent, {
             status: "ONLINE",
+            expectedUpdatedAt: null,
           }),
           ctx(admin.id),
         )
@@ -291,6 +293,7 @@ async function main() {
         await presence.PATCH(
           req("/api/users/" + foreign.id + "/status", admin, {
             status: "ONLINE",
+            expectedUpdatedAt: null,
           }),
           ctx(foreign.id),
         )

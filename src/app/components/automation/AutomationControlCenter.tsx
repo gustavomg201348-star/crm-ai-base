@@ -1,4 +1,6 @@
 "use client";
+import { useEffect } from "react";
+import { watchAvailabilityChanges } from "@/lib/availability-client";
 import type { AutomationMonitor } from "@/lib/automation-monitor.service";
 import {
   action,
@@ -21,6 +23,7 @@ export function AutomationControlCenter({
   const { data, loading, error, refresh } = useMonitor<AutomationMonitor>(
     "/api/automations/overview",
   );
+  useEffect(() => watchAvailabilityChanges(() => { void refresh(); }), [refresh]);
   const links = [
     ["inteligencia-artificial", "Inteligência Artificial"],
     ["chatbot", "Chatbot CLT"],
@@ -37,6 +40,7 @@ export function AutomationControlCenter({
         updatedAt={data?.updatedAt}
         loading={loading}
         onRefresh={refresh}
+        availabilityRefresh
       />
       <MonitorState error={error} loading={loading} hasData={!!data} />
       {data && (

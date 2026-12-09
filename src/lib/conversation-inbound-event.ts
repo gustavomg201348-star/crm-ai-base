@@ -49,9 +49,11 @@ export async function createInboundMessageWithDurableEvent(
   }
   // Shared SQLite/PostgreSQL SQL. One statement locks, validates and allocates;
   // it deliberately does not change legacy updatedAt/preview/activity timestamps.
+  const unreadIncrement = data.readAt == null ? Prisma.sql`1` : Prisma.sql`0`;
   const [conversation] = await tx.$queryRaw<Array<{
     id: string; contactId: string; channelId: string | null; inboundEventSequence: bigint;
-  }>>(Prisma.sql`UPDATE "Conversation" SET "inboundEventSequence" = "inboundEventSequence" + 1
+  }>>(Prisma.sql`UPDATE "Conversation" SET "inboundEventSequence" = "inboundEventSequence" + 1,
+    "unreadCount" = CASE WHEN "unreadCount" < 0 THEN ${unreadIncrement} ELSE "unreadCount" + ${unreadIncrement} END
     WHERE "id" = ${data.conversationId} AND "inboundEventSequence" >= 0 AND "inboundEventSequence" < ${MAX_SEQUENCE}
       AND EXISTS (SELECT 1 FROM "Contact" p WHERE p.id = "Conversation"."contactId" AND p."companyId" = ${companyId})
       AND ("channelId" IS NULL OR EXISTS (SELECT 1 FROM "Channel" c WHERE c.id = "Conversation"."channelId" AND c."companyId" = ${companyId}))

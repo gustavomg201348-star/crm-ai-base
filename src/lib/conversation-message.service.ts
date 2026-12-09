@@ -156,8 +156,6 @@ export async function saveOutboundMessage({
         ...(assignAgent && userId && !conversation.agentId
           ? { agent: { connect: { id: userId } } }
           : {}),
-        unreadCount: 0,
-        lastReadAt: sentAt,
         lastMessageAt: sentAt,
         lastMessagePreview: body,
         updatedAt: sentAt,
