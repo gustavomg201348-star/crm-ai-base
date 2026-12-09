@@ -11,6 +11,7 @@ import {
   useState
 } from "react";
 import NextImage from "next/image";
+import { useAttendantAvailability } from "./components/use-attendant-availability";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
@@ -242,6 +243,7 @@ type AttendantRow = {
   role: UserRole;
   availabilityStatus: AvailabilityStatus;
   lastSeenAt?: string | null;
+  availabilityUpdatedAt?: string | null;
   openConversations: number;
 };
 
@@ -1659,7 +1661,9 @@ export default function Home() {
       redistributeWhenOffline: false
     });
   const [aiSettings, setAiSettings] = useState<AiSettings>({ mode: "COPILOT" });
-  const [myAvailability, setMyAvailability] = useState<AvailabilityStatus>("OFFLINE");
+  const myAvailability = useAttendantAvailability(session?.company.id, session?.user.id);
+  const availabilityErrorRef = useRef("");
+  const attendantsReadGeneration = useRef(0);
   const [channels, setChannels] = useState<ChannelRow[]>([]);
   const [availableChannels, setAvailableChannels] = useState<AvailableChannelRow[]>([]);
   const [channelStatus, setChannelStatus] = useState<ChannelStatusData | null>(null);
@@ -2045,14 +2049,18 @@ export default function Home() {
   }
 
   const loadAttendants = useCallback(async () => {
-    const response = await fetch("/api/users/attendants");
-    if (!response.ok) return;
+    const token = ++attendantsReadGeneration.current;
+    try {
+      const response = await fetch("/api/users/attendants", { cache: "no-store" });
+      if (!response.ok) throw Error("ATTENDANTS_UNAVAILABLE");
+      const data = (await response.json()) as { attendants: AttendantRow[] };
+      if (token === attendantsReadGeneration.current) setAttendants(data.attendants);
+    } catch { if (token === attendantsReadGeneration.current) setAttendants([]); }
+  }, []);
 
-    const data = (await response.json()) as { attendants: AttendantRow[] };
-    setAttendants(data.attendants);
-    const mine = data.attendants.find((attendant) => attendant.id === session?.user.id);
-    if (mine) setMyAvailability(mine.availabilityStatus);
-  }, [session?.user.id]);
+  const invalidateAttendantReads = useCallback(() => { attendantsReadGeneration.current++; }, []);
+  useEffect(() => { invalidateAttendantReads(); setAttendants([]);
+    return invalidateAttendantReads; }, [session?.company.id, session?.user.id, invalidateAttendantReads]);
 
   const loadLeadAssignmentSettings = useCallback(async () => {
     if (!userIsAdmin(session)) return;
@@ -2156,14 +2164,16 @@ export default function Home() {
   }
 
   async function updateMyAvailability(status: AvailabilityStatus) {
-    setMyAvailability(status);
-    await fetch("/api/users/me/status", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status })
-    });
-    void loadAttendants();
+    attendantsReadGeneration.current++;
+    await myAvailability.change(status);
+    await loadAttendants();
   }
+
+  useEffect(() => {
+    if (myAvailability.error) setAppError(myAvailability.error);
+    else { const previous = availabilityErrorRef.current; setAppError(current => current === previous ? "" : current); }
+    availabilityErrorRef.current = myAvailability.error;
+  }, [myAvailability.error]);
 
   async function saveLeadAssignmentSettings(settings: LeadAssignmentSettings) {
     const response = await fetch("/api/settings/lead-assignment", {
@@ -4364,7 +4374,8 @@ export default function Home() {
           <div className="flex items-center gap-2 md:gap-3">
             <AttendantStatusToggle
               dark={active === "dashboard"}
-              value={myAvailability}
+              value={myAvailability.snapshot?.availabilityStatus ?? null}
+              disabled={myAvailability.busy}
               onChange={(status) => void updateMyAvailability(status)}
             />
             <div className={clsx("hidden h-10 w-[min(26vw,360px)] items-center gap-2 rounded-full border px-3 text-sm ring-0 lg:flex",active === "dashboard" ? "border-white/20 bg-white/10 text-blue-100 focus-within:border-blue-400" : "border-line bg-slate-50 text-slate-500 focus-within:border-blue-200 focus-within:bg-white focus-within:shadow-soft")}>
@@ -5920,10 +5931,12 @@ function ConfirmUnassignModal({
 function AttendantStatusToggle({
   value,
   onChange,
+  disabled = false,
   dark = false
 }: {
   dark?: boolean;
-  value: AvailabilityStatus;
+  value: AvailabilityStatus | null;
+  disabled?: boolean;
   onChange: (status: AvailabilityStatus) => void;
 }) {
   const colors: Record<AvailabilityStatus, string> = {
@@ -5935,13 +5948,15 @@ function AttendantStatusToggle({
 
   return (
     <label className={clsx("hidden h-10 items-center gap-2 rounded-full border px-3 text-xs font-semibold shadow-sm md:flex",dark ? "border-white/20 bg-white/10 text-blue-100" : "border-line bg-white text-slate-600")}>
-      <span className={clsx("h-2 w-2 rounded-full", colors[value])} />
+      <span className={clsx("h-2 w-2 rounded-full", value ? colors[value] : "bg-slate-400")} />
       <select
         className={clsx("bg-transparent outline-none",dark && "[color-scheme:dark]")}
-        value={value}
+        value={value ?? "UNKNOWN"}
+        disabled={disabled || value === null}
         onChange={(event) => onChange(event.target.value as AvailabilityStatus)}
         title="Disponibilidade"
       >
+        {value === null && <option value="UNKNOWN">Não confirmado</option>}
         <option value="ONLINE">Disponivel</option>
         <option value="BUSY">Ocupado</option>
         <option value="PAUSED">Pausado</option>

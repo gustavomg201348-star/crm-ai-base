@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, RefreshCw, Search, UsersRound, X } from "lucide-react";
+import { announceAvailabilityChange, createAvailabilityClient, watchAvailabilityChanges } from "@/lib/availability-client";
 import {
   availabilityLabels,
   settingsRequest,
@@ -66,12 +67,7 @@ export function TeamPage({
     const run = () => {
       if (!document.hidden && !mutation.current && !editing) void load();
     };
-    const timer = setInterval(run, 30000);
-    window.addEventListener("focus", run);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", run);
-    };
+    return watchAvailabilityChanges(run);
   }, [load, editing]);
   async function change(user: TeamUser, method: string, body?: unknown) {
     if (mutation.current) return;
@@ -101,21 +97,24 @@ export function TeamPage({
   async function presence(user: TeamUser, next: Availability) {
     if (mutation.current) return;
     mutation.current = true;
+    invalidateReads();
     setBusy(true);
     setError("");
+    let failure = "";
+    const controller = createAvailabilityClient({ userId: user.id, endpoint: "/api/users/" + user.id + "/status",
+      fetch: (...args) => fetch(...args), changed: announceAvailabilityChange,
+      initial: user.availabilityUpdatedAt === undefined ? undefined : { userId: user.id, availabilityStatus: user.availabilityStatus,
+        lastSeenAt: user.lastSeenAt ?? null, updatedAt: user.availabilityUpdatedAt, fallback: false },
+      onState: state => { if (state.error) failure = state.error; } });
     try {
-      await settingsRequest("/api/users/" + user.id + "/status", "PATCH", {
-        status: next,
-      });
-      await load();
-      await onChanged();
+      await controller.change(next);
     } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Não foi possível alterar a disponibilidade.",
-      );
+      failure = e instanceof Error ? e.message : "Não foi possível alterar a disponibilidade.";
     } finally {
+      controller.dispose();
+      await load();
+      try { await onChanged(); } catch { failure ||= "Não foi possível atualizar os indicadores."; }
+      if (failure) setError(failure);
       mutation.current = false;
       setBusy(false);
     }

@@ -1,4 +1,6 @@
 "use client";
+import { useEffect } from "react";
+import { watchAvailabilityChanges } from "@/lib/availability-client";
 import type { DistributionMonitor } from "@/lib/automation-monitor.service";
 import { OperationalSettings } from "../settings/OperationalSettings";
 import type { AssignmentSettings, Attendant } from "../settings/settings-types";
@@ -21,6 +23,7 @@ export function LeadDistributionPage({
   const { data, loading, error, refresh } = useMonitor<DistributionMonitor>(
     "/api/automations/distribution",
   );
+  useEffect(() => watchAvailabilityChanges(() => { void refresh(); }), [refresh]);
   return (
     <section className="space-y-4">
       <MonitorHeader
@@ -29,6 +32,7 @@ export function LeadDistributionPage({
         updatedAt={data?.updatedAt}
         loading={loading}
         onRefresh={refresh}
+        availabilityRefresh
       />
       <MonitorState error={error} loading={loading} hasData={!!data} />
       {data && (
