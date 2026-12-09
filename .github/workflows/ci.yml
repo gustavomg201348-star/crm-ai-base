@@ -68,6 +68,14 @@ jobs:
       - name: Validate OpenCredit single-job pilot guard
         run: node --import tsx --test scripts/run-opencredit-materialization.test.ts
 
+      - name: Validate message history on synthetic temporary SQLite
+        run: |
+          export TMPDIR="${RUNNER_TEMP}"
+          export DATABASE_URL="file:${RUNNER_TEMP}/qevora_message_history_test.db"
+          touch "${RUNNER_TEMP}/qevora_message_history_test.db"
+          npx prisma db push --skip-generate
+          MESSAGE_HISTORY_SQLITE_TEST=1 node --unhandled-rejections=strict --import tsx --test src/lib/message-history-sqlite.integration.ts
+
       - name: Validate OpenCredit controlled worker rollout
         run: node --unhandled-rejections=strict --import tsx --test scripts/opencredit-server-bootstrap.test.ts src/instrumentation.test.ts src/lib/opencredit-materialization-worker.test.ts
 
@@ -79,6 +87,9 @@ jobs:
 
       - name: Validate conversation cursor API, list state and cards
         run: node --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/conversation-list.test.ts src/lib/conversation-list-pagination.test.ts src/app/components/conversations/ConversationList.test.ts src/lib/conversation-access-control.test.ts
+
+      - name: Validate strict scoped message history cursors
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts
 
       - name: Validate OpenCredit durable rollout admin and budget unit tests
         run: node --unhandled-rejections=strict --import tsx --test src/lib/opencredit-materialization-rollout-budget.test.ts
@@ -664,6 +675,12 @@ jobs:
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/conversation-state-postgres.integration.ts
         env:
           CONVERSATION_STATE_POSTGRES_TEST: "1"
+
+      - name: Validate bounded history, real read-only snapshots and legacy compatibility
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/message-history-postgres.integration.ts
+        env:
+          MESSAGE_HISTORY_POSTGRES_TEST: "1"
+          AUTH_SECRET: synthetic-message-history-ci-only
 
       - name: Validate automatic AI dispatch and human takeover fencing
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/automatic-ai-dispatch.test.ts src/lib/automatic-ai-dispatch-postgres.integration.ts
