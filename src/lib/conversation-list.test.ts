@@ -26,7 +26,8 @@ test("agent cannot choose another owner; admin can, while me/unassigned preserve
 test("invalid or duplicate pagination is rejected before any database read", async () => {
   let reads = 0;
   const handler = createConversationListGetHandler({ db: { $transaction: async () => { reads++; } } as never, getSession: async () => actor });
-  for (const query of ["limit=0", "limit=-1", "limit=1.5", "limit=", "limit=2&limit=3", "cursor=", "cursor=bad", "cursor=a&cursor=b"]) {
+  for (const query of ["limit=0", "limit=-1", "limit=1.5", "limit=", "limit=2&limit=3", "cursor=", "cursor=bad", "cursor=a&cursor=b",
+    "status=UNKNOWN", "status=", "status=CLOSED", "status=OPEN&status=PENDING"]) {
     const r = await handler(new NextRequest("https://crm.example/api/conversations?" + query));
     assert.equal(r.status, 400); assert.equal(r.headers.get("cache-control"), "no-store");
   }

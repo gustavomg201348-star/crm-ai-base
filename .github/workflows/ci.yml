@@ -203,6 +203,9 @@ jobs:
       - name: Validate confirmed availability, stale responses and reconnect handling
         run: node --unhandled-rejections=strict --import tsx --test src/lib/availability-client.test.ts
 
+      - name: Validate recognized conversation states and runtime boundaries
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/conversation-status-contract.test.ts
+
       - name: Validate authenticated inbound provenance boundary and static guards
         run: npx --yes tsx@4.20.6 src/lib/meta-inbound-provenance.test.ts
 
@@ -672,6 +675,11 @@ jobs:
         env:
           DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_authority_test?schema=public
           AUTH_SECRET: synthetic-conversation-closure-ci-only
+
+      - name: Validate conversation status inputs, transition matrix and inbound closure race
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/conversation-state-postgres.integration.ts
+        env:
+          CONVERSATION_STATE_POSTGRES_TEST: "1"
 
       - name: Validate automatic AI dispatch and human takeover fencing
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/automatic-ai-dispatch.test.ts src/lib/automatic-ai-dispatch-postgres.integration.ts
