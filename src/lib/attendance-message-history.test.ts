@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createAttendanceReconciliation } from "./attendance-reconciliation";
 import { AttendanceMessageHistory, HistoryRequestError, type HistoryPage } from "./attendance-message-history";
 
 const row = (id: string, status = "sent") => ({ id, createdAt: "2026-12-09T12:00:00.000Z", status });
@@ -147,4 +148,89 @@ test("access revoked clears rendered history and server failures remain retryabl
   assert.equal(store.snapshot().denied, true);
   await store.load();
   assert.equal(calls.length, 3);
+});
+
+test("reconciliation coalesces signals, backs off, pauses while unavailable and resumes", async () => {
+  let now = 10_000;
+  let available = true;
+  let succeeds = false;
+  let calls = 0;
+  let task: (() => void) | null = null;
+  let deadline = 0;
+  const scheduler = createAttendanceReconciliation({
+    available: () => available, now: () => now,
+    reconcile: async () => { calls++; return succeeds; },
+    defer: (callback, delay) => {
+      task = callback;
+      deadline = now + delay;
+      return () => { task = null; };
+    }
+  });
+  const fire = async () => {
+    const next = task;
+    assert(next);
+    task = null;
+    now = deadline;
+    next();
+    await Promise.resolve();
+  };
+  scheduler.start();
+  assert.equal(deadline, now + 15_000);
+  scheduler.signal();
+  scheduler.signal();
+  assert.equal(deadline, now + 250);
+  await fire();
+  assert.equal(calls, 1);
+  assert.equal(deadline, now + 2000);
+  scheduler.signal();
+  assert.equal(deadline, now + 2000);
+  await fire();
+  assert.equal(deadline, now + 4000);
+  available = false;
+  scheduler.pause();
+  scheduler.signal();
+  assert.equal(task, null);
+  available = true;
+  succeeds = true;
+  scheduler.signal();
+  await fire();
+  assert.equal(calls, 3);
+  assert.equal(deadline, now + 15_000);
+  scheduler.close();
+  assert.equal(task, null);
+});
+
+test("an empty conversation drains 123 messages after offline catch-up", async () => {
+  const { store, responses, calls, ids } = fixture();
+  responses.push(page("history", [], { syncCursor: "empty-sync" }));
+  await store.load("initial");
+  assert.deepEqual(ids(), []);
+  assert.equal(store.snapshot().ready, true);
+  const incoming = Array.from({ length: 123 }, (_, n) => `new-${n}`);
+  responses.push(page("after", incoming.slice(0, 50), { hasMore: true, nextAfterCursor: "a1" }),
+    page("after", incoming.slice(50, 100), { hasMore: true, nextAfterCursor: "a2" }),
+    page("after", incoming.slice(100), { syncCursor: "final" }));
+  await store.load();
+  assert.deepEqual(calls.slice(1).map(call => call.query.get("after")), ["empty-sync", "a1", "a2"]);
+  assert.deepEqual(ids(), incoming);
+});
+
+test("messages received during older paging are appended from the independent sync cursor", async () => {
+  let completeOlder!: (result: HistoryPage<Row>) => void;
+  const store = new AttendanceMessageHistory<Row>(async (_, query) => {
+    if (query.has("before")) return new Promise(resolve => { completeOlder = resolve; });
+    if (query.has("after")) {
+      assert.equal(query.get("after"), "s1");
+      return page("after", ["m3"], { syncCursor: "s2" });
+    }
+    return page("history", ["m2"], { syncCursor: "s1", hasMore: true, nextBeforeCursor: "older" });
+  });
+  store.select("scope", "a");
+  await store.load("initial");
+  const older = store.load("older");
+  assert.equal(store.load(), older);
+  completeOlder(page("history", ["m1"], { syncCursor: "not-the-live-cursor" }));
+  await older;
+  await store.load();
+  assert.deepEqual(store.snapshot().messages.map(message => message.id), ["m1", "m2", "m3"]);
 });

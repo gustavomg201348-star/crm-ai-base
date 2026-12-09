@@ -12,7 +12,7 @@ export function useAttendanceMessageHistory<T extends { id: string; createdAt: s
   const snapshot = useSyncExternalStore(loader.subscribe, loader.snapshot, loader.snapshot);
   useEffect(() => {
     loader.select(key, id);
-    if (id) void loader.load("initial");
+    if (id && !document.hidden && navigator.onLine) void loader.load("initial");
     return () => loader.select("", null);
   }, [id, key, loader]);
   return { loader, snapshot: snapshot.key === key ? snapshot : null };

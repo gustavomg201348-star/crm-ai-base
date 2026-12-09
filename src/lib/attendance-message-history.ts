@@ -26,7 +26,7 @@ function join<T extends Message>(previous: T[], page: T[], prepend = false) {
 }
 
 const empty = { key: "", messages: [] as never[], hasOlder: false, ready: false,
-  busy: null as Action | null, error: null as Action | null, denied: false, completedSync: 0 };
+  busy: null as Action | null, error: null as Action | null, denied: false, rebuilding: false, completedSync: 0 };
 
 type Snapshot<T> = Omit<typeof empty, "messages"> & { messages: T[] };
 type Batch<T> = { before: string | null; sync: string; oldest: T; messages: T[] };
@@ -86,7 +86,7 @@ export class AttendanceMessageHistory<T extends Message> {
     this.cursor = batch.sync;
     this.forward = this.recovery = null;
     this.refreshOffset = 0;
-    this.update({ messages: batch.messages, hasOlder: Boolean(this.before), ready: true,
+    this.update({ messages: batch.messages, hasOlder: Boolean(this.before), ready: true, rebuilding: false,
       completedSync: this.state.completedSync + 1 });
   }
 
@@ -176,7 +176,7 @@ export class AttendanceMessageHistory<T extends Message> {
         if (status !== 409 && status !== 410 && !(refreshingIds && status === 404)) throw error;
         this.before = this.cursor = null;
         this.forward = this.recovery = null;
-        this.update({ hasOlder: false });
+        this.update({ hasOlder: false, rebuilding: true });
         // A failed snapshot receives a single restart in this operation.
         await this.rebuild(scope);
       }

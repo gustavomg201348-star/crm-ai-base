@@ -24,14 +24,18 @@ function capture(viewport: HTMLDivElement): Position {
 }
 
 export function useAttendanceTimelineScroll(conversationId: string | undefined,
-  messages: ReadonlyArray<{ id: string }> | undefined, mobileOpen: boolean) {
+  messages: ReadonlyArray<{ id: string }> | undefined, mobileOpen: boolean, loadOlder?: () => void) {
   const viewport = useRef<HTMLDivElement>(null);
   const position = useRef<Position | null>(null);
   const previous = useRef<{ conversationId: string | undefined; first: string | undefined; last: string | undefined;
     mobileOpen: boolean } | null>(null);
   const onScroll = useCallback(() => {
-    if (viewport.current?.clientHeight) position.current = capture(viewport.current);
-  }, []);
+    const element = viewport.current;
+    if (!element?.clientHeight) return;
+    const oldTop = position.current?.top ?? 0;
+    position.current = capture(element);
+    if (element.scrollTop < oldTop && element.scrollTop <= followDistance) loadOlder?.();
+  }, [loadOlder]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
