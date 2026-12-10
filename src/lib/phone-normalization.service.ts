@@ -109,6 +109,19 @@ export function classifyPhoneNormalization(input?: string | null): PhoneNormaliz
     });
   }
 
+  // An explicit international prefix must not be reinterpreted as a national DDD.
+  // Without a prefix, 10/11 digits retain the existing Brazilian domestic convention.
+  if (raw.startsWith("+") && (!digits.startsWith("55") || (digitLength !== 12 && digitLength !== 13))) {
+    return buildPhoneNormalizationResult({
+      raw,
+      digits,
+      normalizedPhone: null,
+      reason: "INTERNATIONAL_UNSUPPORTED",
+      country: "UNKNOWN",
+      confidence: "NONE"
+    });
+  }
+
   if (digitLength < 10) {
     return buildPhoneNormalizationResult({
       raw,

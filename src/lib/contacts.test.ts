@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Prisma } from "@prisma/client";
 import {
   findContactByNormalizedPhone,
   findContactPhoneIdentityMatch
@@ -55,11 +56,13 @@ function buildContactLookupDb(contacts: MockContact[]) {
       }
     },
     $queryRaw(strings: TemplateStringsArray, ...values: unknown[]) {
-      const companyId = values.find(
+      // Prisma flattens nested Sql fragments before executing the query.
+      const query = Prisma.sql(strings, ...values);
+      const companyId = query.values.find(
         (value): value is string =>
           typeof value === "string" && value.startsWith("company-")
       );
-      const phoneValues = values.filter(
+      const phoneValues = query.values.filter(
         (value): value is string => typeof value === "string" && /^\d{10,13}$/.test(value)
       );
 
@@ -69,9 +72,10 @@ function buildContactLookupDb(contacts: MockContact[]) {
         .filter(
           (contact) =>
             contact.companyId === companyId &&
+            (!query.sql.includes('AND "archivedAt" IS NULL') || !contact.archivedAt) &&
             phoneValues.includes(contact.phone.replace(/\D/g, ""))
         )
-        .slice(0, strings.join("").includes("LIMIT 2") ? 2 : 1)
+        .slice(0, query.sql.includes("LIMIT 2") ? 2 : 1)
         .map((contact) => ({ id: contact.id }));
     }
   };
@@ -223,4 +227,25 @@ test("lookup alternativo ambiguo nao escolhe silenciosamente", async () => {
 
   assert.equal(result.contact, null);
   assert.equal(result.matchType, "ambiguous");
+});
+
+
+test("lookup alternativo deduplica o mesmo ID entre a coluna normalizada e SQL legado", async () => {
+  const db = buildContactLookupDb([{ id: "one", companyId: "company-1", phone: "5573981208676", normalizedPhone: "5573981208676" }]);
+  const result = await findContactPhoneIdentityMatch(db as never, { companyId: "company-1", phone: "557381208676", allowBrazilianWhatsappAlternate: true });
+  assert.equal(result.contact?.id, "one");
+  assert.equal(result.matchType, "alternate");
+});
+
+test("lookup alternativo exclui legado arquivado e outra empresa salvo opt-in de arquivados", async () => {
+  const db = buildContactLookupDb([
+    { id: "active", companyId: "company-1", phone: "5573981208676", normalizedPhone: "5573981208676" },
+    { id: "archived", companyId: "company-1", phone: "(73) 98120-8676", normalizedPhone: null, archivedAt: new Date() },
+    { id: "foreign", companyId: "company-2", phone: "73981208676", normalizedPhone: null }
+  ]);
+  const options = { companyId: "company-1", phone: "557381208676", allowBrazilianWhatsappAlternate: true };
+  const active = await findContactPhoneIdentityMatch(db as never, options);
+  assert.equal(active.contact?.id, "active");
+  const all = await findContactPhoneIdentityMatch(db as never, { ...options, archived: true });
+  assert.deepEqual(all, { contact: null, matchType: "ambiguous" });
 });
