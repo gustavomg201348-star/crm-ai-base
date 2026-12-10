@@ -13,7 +13,7 @@ export function ConversationQuickFilters({
   onFiltersChange
 }: ConversationQuickFiltersProps) {
   return (
-    <div className="mt-3 grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-4">
+    <div className="mt-3 grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4">
       {[
         {
           label: "Minhas",
@@ -40,7 +40,7 @@ export function ConversationQuickFilters({
           key={item.label}
           type="button"
           className={clsx(
-            "h-8 rounded-xl border px-2 font-bold shadow-sm transition-colors",
+            "min-h-8 rounded-xl border px-2 py-0.5 font-bold leading-tight shadow-sm transition-colors",
             item.active
               ? "border-blue-200 bg-white text-brand"
               : "border-line bg-white/80 text-slate-500 hover:border-slate-300 hover:bg-white hover:text-slate-800"
