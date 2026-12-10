@@ -2082,7 +2082,7 @@ export default function Home() {
     [conversationList]
   );
 
-  async function loadSession() {
+  const loadSession = useCallback(async () => {
     setSessionLoading(true);
     const scope = attendanceScope.sessionSignal();
     try {
@@ -2096,7 +2096,7 @@ export default function Home() {
     } finally {
       setSessionLoading(false);
     }
-  }
+  }, [attendanceScope, setSession]);
 
   const loadContacts = useCallback(async (filters = contactFilters) => {
     setContactsLoading(true);
@@ -4200,7 +4200,7 @@ export default function Home() {
 
   useEffect(() => {
     void loadSession();
-  }, []);
+  }, [loadSession]);
 
   useEffect(() => {
     if (!session) return;
