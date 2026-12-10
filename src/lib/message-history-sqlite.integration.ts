@@ -32,3 +32,35 @@ test("SQLite development history preserves keyset ties, incremental arrival and 
     assert.equal((await db.conversation.findUniqueOrThrow({where:{id:conversation.id}})).unreadCount,3);
   }finally{await db.$disconnect();}
 });
+
+test("history links a completed text intent only for its originating operator", async () => {
+  const db = new PrismaClient({ log: [] });
+  try {
+    const company = await db.company.create({ data: { name: "Synthetic identity" } });
+    const createAdmin = () =>
+      db.user.create({ data: { companyId: company.id, name: "Synthetic", role: "ADMIN",
+        email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+    const [actor, other] = await Promise.all([createAdmin(), createAdmin()]);
+    const channel = await db.channel.create({ data: { companyId: company.id, name: "Synthetic" } });
+    const contact = await db.contact.create({ data: { companyId: company.id, phone: "SYNTHETIC", name: "Synthetic" } });
+    const conversation = await db.conversation.create({ data: { contactId: contact.id, channelId: channel.id } });
+    const read = (viewer = actor, params = new URLSearchParams()) => getMessageHistory(db, viewer as SessionUser, conversation.id, params);
+    const initial = await read();
+    const body = "Identical synthetic text";
+    const unrelated = await db.message.create({ data: { conversationId: conversation.id, body, type: "text", senderType: "agent", direction: "outbound" } });
+    const linked = await db.message.create({ data: { conversationId: conversation.id, body, type: "text", senderType: "agent", direction: "outbound" } });
+    const intentId = randomUUID();
+    await db.manualTextSendIntent.create({ data: { intentId, companyId: company.id, channelId: channel.id,
+      actorUserId: actor.id, contactId: contact.id, conversationId: conversation.id, messageId: linked.id, status: "COMPLETED",
+      body, fingerprint: "synthetic-secret-fingerprint", destinationDigest: "synthetic-secret-destination" } });
+    const delta = await read(actor, new URLSearchParams({ after: initial.page.syncCursor! }));
+    assert.equal(delta.messages.find(message => message.id === linked.id)?.manualTextIntentId, intentId);
+    assert.equal(delta.messages.find(message => message.id === unrelated.id)?.manualTextIntentId, undefined);
+    const refreshed = await read(actor, new URLSearchParams({ ids: linked.id }));
+    assert.equal(refreshed.messages[0].manualTextIntentId, intentId);
+    const otherView = await read(other);
+    assert.equal(otherView.messages.length, 2);
+    assert(otherView.messages.every(message => !Object.hasOwn(message, "manualTextIntentId")));
+    assert(!JSON.stringify(delta).includes("synthetic-secret"));
+  } finally { await db.$disconnect(); }
+});

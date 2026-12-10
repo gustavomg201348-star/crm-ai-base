@@ -89,7 +89,7 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/conversation-list.test.ts src/lib/conversation-list-pagination.test.ts src/app/components/conversations/ConversationList.test.ts src/lib/conversation-access-control.test.ts
 
       - name: Validate strict scoped message history cursors
-        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts
 
       - name: Validate OpenCredit durable rollout admin and budget unit tests
         run: node --unhandled-rejections=strict --import tsx --test src/lib/opencredit-materialization-rollout-budget.test.ts
