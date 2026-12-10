@@ -94,6 +94,9 @@ jobs:
       - name: Validate separate durable media intentions without changing text intentions
         run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts
 
+      - name: Validate compact attendance mutation contracts, compatibility and ordering
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/attendance-mutation.test.ts
+
       - name: Validate OpenCredit durable rollout admin and budget unit tests
         run: node --unhandled-rejections=strict --import tsx --test src/lib/opencredit-materialization-rollout-budget.test.ts
 
@@ -704,6 +707,14 @@ jobs:
           export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_manual_media_test?schema=public
           npm run prisma:migrate:prod
           node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-media-delivery-postgres.integration.ts
+
+      - name: Validate compact authenticated attendance mutations without history hydration
+        run: |
+          echo 'CREATE DATABASE qevora_compact_mutation_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_compact_mutation_test?schema=public
+          export AUTH_SECRET=synthetic-compact-ci
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/attendance-mutation-postgres.integration.ts
 
       - name: Create dedicated disposable shadow template
         run: echo 'CREATE DATABASE qevora_shadow_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma

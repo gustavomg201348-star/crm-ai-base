@@ -16,7 +16,7 @@ import {
   getConversationIntegration,
   saveOutboundMessage
 } from "@/lib/conversation-message.service";
-import { conversationInclude, mapConversation } from "@/lib/conversations";
+import { conversationInclude, mapConversation, conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { cltBlocksAiSend } from "./chatbot-clt-outbound-policy";
 import { resolveCltCheckAutoReply } from "./company-ai-settings";
@@ -556,11 +556,13 @@ function normalizeConfidence(value: unknown, fallback: number) {
 }
 
 export async function updateConversationAiMode({
+  compactResponse = false,
   conversationId,
   companyId,
   mode,
   paused
 }: {
+  compactResponse?: boolean;
   conversationId: string;
   companyId: string;
   mode?: string | null;
@@ -580,10 +582,10 @@ export async function updateConversationAiMode({
       ...(mode !== undefined ? { aiMode: mode ? normalizeAiMode(mode) : null } : {}),
       ...(paused !== undefined ? { aiPaused: paused } : {})
     },
-    include: conversationInclude
+    include: conversationResponseInclude(compactResponse)
   });
 
-  return mapConversation(updated);
+  return mapConversationResponse(updated);
 }
 
 export async function maybeSendAutomaticAiReply({

@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
@@ -18,6 +19,9 @@ export async function POST(request: NextRequest, context: RouteContext) {
   let authorizedConversation: { id: string; companyId: string } | null = null;
 
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
     if (!session) {
       return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
@@ -64,6 +68,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     authorizedConversation = { id: (await context.params).id, companyId: session.companyId };
 
     const conversation = await sendConversationTemplate({
+      compactResponse,
       conversationId: (await context.params).id,
       companyId: session.companyId,
       userId: session.id,
@@ -72,7 +77,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       variables: body.variables ?? []
     });
 
-    return NextResponse.json({ conversation });
+    return conversationMutationResponse({ conversation }, compactResponse);
   } catch (error) {
     if (error instanceof CltPilotSendConflict) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     if (error instanceof OpenCreditTransportBlockedError) return publicErrorResponse({ code: "FORBIDDEN", status: 403 });

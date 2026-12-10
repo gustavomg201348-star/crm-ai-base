@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { createActivity } from "@/lib/activities";
 import { resolveChannelAccessToken } from "@/lib/channel-secrets";
 import { isOpenCreditConversation, openCreditChannelRef, OpenCreditTransportBlockedError, resolveConversationChannelId } from "@/lib/conversation-channel.service";
-import { conversationInclude, mapConversation } from "@/lib/conversations";
+import { conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 
 export type ConversationIntegration = {
@@ -88,6 +88,7 @@ export async function saveOutboundMessage({
   reply,
   status = "sent",
   senderType = "agent",
+  compactResponse = false,
   assignAgent = true
 }: {
   conversationId: string;
@@ -112,6 +113,7 @@ export async function saveOutboundMessage({
   status?: string;
   senderType?: string;
   assignAgent?: boolean;
+  compactResponse?: boolean;
 }) {
   const updated = await prisma.$transaction(async (tx) => {
     const conversation = await tx.conversation.findUniqueOrThrow({
@@ -161,9 +163,9 @@ export async function saveOutboundMessage({
         updatedAt: sentAt,
         contact: { update: { lastMessage: body } }
       },
-      include: conversationInclude
+      include: conversationResponseInclude(compactResponse)
     });
   });
 
-  return mapConversation(updated);
+  return mapConversationResponse(updated);
 }

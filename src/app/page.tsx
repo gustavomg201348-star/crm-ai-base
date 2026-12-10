@@ -1,5 +1,7 @@
 "use client";
 
+import { AttendanceMutationClient, applyMutationMetadata, isMutationSnapshot, isStaleMutationSnapshot } from "@/lib/attendance-mutation-client";
+
 import {
   FormEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -1521,7 +1523,7 @@ function mergeConversationListItem({
     null;
   const stableConversation = withStableConversationContactName({
     previous,
-    next: conversation,
+    next: isMutationSnapshot(conversation) ? applyMutationMetadata(previous, conversation) : conversation,
     origin
   });
   logConversationRenderDebug({ origin, previous, next: stableConversation });
@@ -1570,6 +1572,7 @@ function preserveConversationTimeline(
   previous: ConversationRow | null,
   next: ConversationRow
 ) {
+  if (isMutationSnapshot(next)) return applyMutationMetadata(previous, next);
   const incoming = { ...next, messages: [], lastMessage: null };
   if (!previous || previous.id !== next.id || !isOlderReadSnapshot(previous, next)) return incoming;
   return { ...incoming, inboundEventSequence: previous.inboundEventSequence,
@@ -1622,6 +1625,12 @@ export default function Home() {
     intentControllers.set(namespace, controller);
     return controller;
   }, [intentControllers, session?.company.id, session?.user.id]);
+  const mutationRefresh = useRef<() => void>(() => {});
+  const mutationClient = useMemo(() => new AttendanceMutationClient(fetch,
+    `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`), [session?.company.id, session?.user.id]);
+  const mutationClientRef = useRef(mutationClient);
+  mutationClientRef.current = mutationClient;
+  const mutateAttendance = (url: string, init: RequestInit) => mutationClient.fetch(url, init);
   const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string } | null>(null);
   const [mediaControllers] = useState(() => new Map<string, ManualTextIntentController>());
   const mediaIntents = useMemo(() => {
@@ -1691,9 +1700,14 @@ export default function Home() {
   const selectedConversationRef = useRef<string | null>(null);
   const conversationListRef = useRef<ConversationRow[]>([]);
   const conversationPaginationRef = useRef(new ConversationPageLoader<ConversationRow>(async (params, signal) => {
+    const client = mutationClientRef.current, readTicket = client.beginRead();
     const response = await fetch(`/api/conversations?${params}`, { signal });
     if (!response.ok) throw new Error("CONVERSATION_LIST_UNAVAILABLE");
-    return response.json();
+    const data = await response.json();
+    if (!signal.aborted) for (const row of data.conversations ?? []) {
+      client.observeRead(row.id, readTicket);if (row.contact?.id) client.observeRead("contact:" + row.contact.id, readTicket);
+    }
+    return data;
   }));
   const conversationRequestIdRef = useRef(0);
   const notificationOpenRequestRef = useRef<AbortController | null>(null);
@@ -2358,6 +2372,7 @@ export default function Home() {
   const mergeConversation = useCallback((conversation: ConversationRow, origin = "merge",
     signal = attendanceScope.sessionSignal()) => {
     if (signal.aborted) return;
+    if (isStaleMutationSnapshot(conversation)) { mutationRefresh.current(); return; }
     setSelectedConversation((current) =>
       !signal.aborted && current?.id === conversation.id
         ? (() => {
@@ -2380,8 +2395,9 @@ export default function Home() {
       const filters = conversationFiltersRef.current;
       const { currentUserId, canManageOperation } = conversationAccessRef.current;
       const alreadyInList = current.some((item) => item.id === conversation.id);
+      const effective = isMutationSnapshot(conversation) ? applyMutationMetadata(current.find(item => item.id === conversation.id) ?? null, conversation) : conversation;
       const matchesActiveFilters = conversationMatchesActiveFilters({
-        conversation,
+        conversation: effective,
         filters,
         currentUserId,
         canManageOperation
@@ -2405,7 +2421,7 @@ export default function Home() {
         flashConversationHighlight(conversation.id);
       }
 
-      return mergeConversationListItem({ current, conversation: { ...conversation, messages: [] }, origin });
+      return mergeConversationListItem({ current, conversation: isMutationSnapshot(conversation) ? effective : { ...conversation, messages: [] }, origin });
     });
   }, [attendanceScope, flashConversationHighlight, setSelectedConversation]);
 
@@ -2413,6 +2429,7 @@ export default function Home() {
     async (conversationId?: string | null) => {
       const id = conversationId ?? selectedConversationRef.current;
       if (!id || id !== selectedConversationRef.current || detailRequestRef.current) return null;
+      const mutationReadTicket = mutationClient.beginRead();
       const controller = new AbortController();
       detailRequestRef.current = controller;
       const ticket = detailedSnapshotAcceptanceRef.current.begin(id, selectedDetailEpochRef.current);
@@ -2440,6 +2457,8 @@ export default function Home() {
 
         if (!data || data.conversation.id !== id || !detailedSnapshotAcceptanceRef.current.accept(ticket,
           selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
+        mutationClient.observeRead(id, mutationReadTicket);
+        mutationClient.observeRead("contact:" + data.conversation.contact.id, mutationReadTicket);
         mergeConversation(data.conversation, "refresh");
         setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
         return data.conversation;
@@ -2450,7 +2469,7 @@ export default function Home() {
         if (detailRequestRef.current === controller) detailRequestRef.current = null;
       }
     },
-    [attendanceScope, mergeConversation, setSelectedConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation, mutationClient]
   );
 
   const signalAttendanceUpdate = useAttendanceReconciliation(historyKey, async () => {
@@ -2462,6 +2481,7 @@ export default function Home() {
     const current = messageHistory.snapshot();
     return current.denied || Boolean(await metadata) && current.error !== "sync" && current.error !== "initial";
   });
+  mutationRefresh.current = signalAttendanceUpdate;
 
   useEffect(() => {
     if (historyId && !document.hidden && navigator.onLine) void refreshConversation(historyId);
@@ -2680,7 +2700,7 @@ export default function Home() {
 
   async function handleAssignConversation(conversationId: string, userId?: string) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/assign`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/assign`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(userId ? { userId } : {})
@@ -2705,7 +2725,7 @@ export default function Home() {
 
   async function handleUnassignConversation(conversationId: string) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/unassign`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/unassign`, {
       method: "PATCH"
     }));
     if (!result || signal.aborted) return;
@@ -2722,7 +2742,7 @@ export default function Home() {
 
   async function handleTransferConversation(conversationId: string, userId: string) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/transfer`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/transfer`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId })
@@ -2794,7 +2814,7 @@ export default function Home() {
     setNewConversationError("");
 
     const signal = attendanceScope.viewSignal();
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch("/api/conversations", {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -3348,7 +3368,8 @@ export default function Home() {
     payload: Partial<{ name: string; cpf: string; internalNote: string | null }>
   ) {
     const signal = attendanceScope.viewSignal();
-    const result = await readScopedAttendanceResponse<{ contact?: ContactRow; error?: string }>(signal, () => fetch(`/api/contacts/${id}`, {
+    if (selectedConversationRef.current) mutationClient.invalidate(selectedConversationRef.current);
+    const result = await readScopedAttendanceResponse<{ contact?: ContactRow; error?: string }>(signal, () => mutateAttendance(`/api/contacts/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -3364,8 +3385,11 @@ export default function Home() {
 
     const updated = data.contact;
 
+    if (isStaleMutationSnapshot(updated)) { mutationRefresh.current();return null; }
+
     setContacts((current) =>
-      current.map((contact) => (contact.id === id ? updated : contact))
+      current.map((contact) => (contact.id === id && Date.parse(contact.updatedAt) <= Date.parse(updated.updatedAt)
+        ? { ...contact, ...updated, conversations: contact.conversations, proposals: contact.proposals } : contact))
     );
 
     const applyContactUpdate = (conversation: ConversationRow): ConversationRow =>
@@ -3526,7 +3550,7 @@ export default function Home() {
     status: ConversationRow["status"]
   ) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
@@ -3603,7 +3627,7 @@ export default function Home() {
       const result = await readScopedAttendanceResponse<{
         conversation?: ConversationRow; error?: string; code?: string; delivery?: { intentId?: unknown; state?: unknown };
       }>(signal, () => channelId && conversation?.contact.phone
-          ? fetch(`/api/channels/${channelId}/messages`, {
+          ? mutateAttendance(`/api/channels/${channelId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3614,7 +3638,7 @@ export default function Home() {
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
             })
-          : fetch(`/api/conversations/${conversationId}/messages`, {
+          : mutateAttendance(`/api/conversations/${conversationId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3678,7 +3702,7 @@ export default function Home() {
       await textIntents.run(conversationId, async intentId => {
         const result = await readScopedAttendanceResponse<{
           conversation?: ConversationRow; error?: string; delivery?: { intentId?: unknown; state?: unknown };
-        }>(signal, () => fetch(`/api/conversations/${conversationId}/messages`, { method: "POST",
+        }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/messages`, { method: "POST",
           headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) }));
         if (!result || signal.aborted) return false;
         const { response, data } = result;
@@ -3711,7 +3735,7 @@ export default function Home() {
     try {
       const result = await withAttendanceDeadline(deadline => readScopedAttendanceResponse<{
         conversation?: ConversationRow; error?: string; delivery?: MediaDeliveryState
-      }>(deadline, () => fetch(`/api/conversations/${conversationId}/messages/media`, { method: "POST", body: form, signal: deadline })), signal, 180_000);
+      }>(deadline, () => mutateAttendance(`/api/conversations/${conversationId}/messages/media`, { method: "POST", body: form, signal: deadline })), signal, 180_000);
       if (!result || signal.aborted) return false;
       const { response, data } = result;
       if ([401, 403, 404].includes(response.status)) {
@@ -3784,7 +3808,7 @@ export default function Home() {
     payload: { templateName: string; language: string; variables: string[] }
   ) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/messages/template`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/messages/template`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -3806,7 +3830,7 @@ export default function Home() {
     if (!tagIds.length) return;
 
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/tags`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/tags`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tagIds, mode: "append" })
@@ -3823,7 +3847,7 @@ export default function Home() {
 
   async function handleRemoveConversationTag(conversationId: string, tagId: string) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/tags/${tagId}`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/tags/${tagId}`, {
       method: "DELETE"
     }));
     if (!result || signal.aborted) return;
@@ -3927,7 +3951,7 @@ export default function Home() {
     payload: { mode?: AiMode | null; paused?: boolean }
   ) {
     const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/ai-mode`, {
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/ai-mode`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)

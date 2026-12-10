@@ -12,7 +12,7 @@ import { allowedMediaTypes, maxMediaSize, normalizeMimeType, prepareMediaForMeta
 import { validSendIntentId } from "./manual-text-delivery";
 import { resolveOutboundReplyContext, type OutboundReplyContext } from "./outbound-message-reply";
 import { createActivity } from "./activities";
-import { conversationInclude, mapConversation } from "./conversations";
+import { conversationResponseInclude, mapConversationResponse } from "./conversations";
 import { createOutboundOperationService } from "./outbound-operation.service";
 
 export const MEDIA_UPLOAD_LEASE_MS = 180_000;
@@ -20,7 +20,7 @@ export const MEDIA_UPLOAD_REUSE_MS = 15 * 60_000; // Local conservative cache, n
 export const MEDIA_DISPATCH_TIMEOUT_MS = 15_000;
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 type Snapshot = { status: string; agentId: string | null; authority: { id: string; generation: string } | null; reply: OutboundReplyContext | null };
-export type ManualMediaInput = { session: SessionUser; conversationId: string; intentId: unknown;
+export type ManualMediaInput = { compactResponse?: boolean; session: SessionUser; conversationId: string; intentId: unknown;
   file?: { fileName: string; mimeType: string; bytes: Buffer; recordedAudio?: boolean };
   caption?: string; replyToMessageId?: string; reconcileOnly?: boolean; retryUpload?: boolean;
   signal?: AbortSignal; authorize?: (tx: Prisma.TransactionClient) => Promise<boolean> };
@@ -135,9 +135,10 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
         }
         await tx.manualMediaSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });
       }
-      return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationInclude });
+      return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationResponseInclude(input.compactResponse) });
     });
-    return { conversation: mapConversation(result), delivery: { ...deliveryState(row), state: "COMPLETED", canRetry: false, canRetryUpload: false } };
+    return { conversation: mapConversationResponse(result), delivery: { ...deliveryState(row), state: "COMPLETED", canRetry: false, canRetryUpload: false },
+      ...(input.compactResponse ? { message: { id: "manual-media:" + row.id, conversationId: row.conversationId } } : {}) };
   }
   async function upload(row: ManualMediaSendIntent, input: ManualMediaInput) {
     if (row.status === "UPLOADED" && row.uploadedAt && Date.now() - row.uploadedAt.getTime() < MEDIA_UPLOAD_REUSE_MS) return row;
