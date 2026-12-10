@@ -15,6 +15,10 @@ import NextImage from "next/image";
 import { useAttendantAvailability } from "./components/use-attendant-availability";
 import { useAttendanceMessageHistory } from "@/components/attendance/useAttendanceMessageHistory";
 import { useAttendanceTimelineScroll } from "@/components/attendance/useAttendanceTimelineScroll";
+import { AttendanceTimeline, ComposerReplyPreview, type AttendanceTimelineStatus } from "@/components/attendance/AttendanceTimeline";
+import { getRetryableFailedTextBody, type ConversationMessageRow } from "@/components/attendance/attendance-message";
+import { AttendanceMobileHeader } from "@/components/attendance/AttendanceMobileHeader";
+import { formatRelativeDate } from "@/lib/format-relative-date";
 import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
 import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
@@ -123,7 +127,6 @@ import {
   Phone,
   Plus,
   RefreshCcw,
-  Reply,
   RotateCcw,
   Search,
   Send,
@@ -341,37 +344,10 @@ type ConversationRow = {
     readAt?: string | null;
     senderType?: string | null;
   } | null;
-  messages: Array<{
-    id: string;
-    direction: string;
-    body: string;
-    createdAt: string;
-    type?: string;
-    mediaUrl?: string | null;
-    mediaId?: string | null;
-    fileName?: string | null;
-    mimeType?: string | null;
-    templateName?: string | null;
-    templateLanguage?: string | null;
-    templateVariables?: string | null;
-    status?: string;
-    providerMessageId?: string | null;
-    manualTextIntentId?: string;
-    replyTo?: {
-      id: string | null;
-      providerMessageId: string | null;
-      direction?: string | null;
-      type: string | null;
-      body: string | null;
-      fileName: string | null;
-    } | null;
-    readAt?: string | null;
-    senderType?: string | null;
-  }>;
+  messages: ConversationMessageRow[];
 };
 
 type ConversationStatusCounts = Record<ConversationRow["status"], number>;
-type ConversationMessageRow = ConversationRow["messages"][number];
 type ConversationFilters = {
   search: string;
   status: string;
@@ -1243,19 +1219,6 @@ const fallbackMulticredProducts: MulticredProductShortcut[] = [
     position: 4
   }
 ];
-
-function formatRelativeDate(value: string) {
-  const date = new Date(value);
-  const diff = Date.now() - date.getTime();
-  const minutes = Math.max(1, Math.floor(diff / 60000));
-
-  if (minutes < 60) return `ha ${minutes} min`;
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `ha ${hours}h`;
-
-  return `ha ${Math.floor(hours / 24)}d`;
-}
 
 function formatMessagePreview(value?: string | null) {
   return value?.replace(/\s+/g, " ").trim() || "Sem mensagens.";
@@ -6772,7 +6735,7 @@ function Atendimento({
   hasMore: boolean; loadingMore: boolean; pageError: string; onLoadMore: () => void; onRetryList: () => void;
   onCanaryStarted: (metaConversationId: string) => Promise<void>;
   selectedConversation: ConversationRow | null;
-  messageHistory: { ready: boolean; hasOlder: boolean; rebuilding: boolean; denied: boolean; busy: string | null; error: string | null } | null;
+  messageHistory: AttendanceTimelineStatus | null;
   captureAttendanceView: () => AbortSignal;
   onLoadOlderMessages: () => void;
   onRetryMessages: () => void;
@@ -7159,7 +7122,15 @@ function Atendimento({
     }
   }
 
-  function selectReplyMessage(messageToReply: ConversationMessageRow) {
+  const focusComposerInput = useCallback(() => {
+    const shouldUseMobileInput =
+      typeof window !== "undefined" && window.matchMedia("(max-width: 1279px)").matches;
+    const target = shouldUseMobileInput ? mobileInputRef.current : inputRef.current;
+
+    target?.focus();
+  }, []);
+
+  const selectReplyMessage = useCallback((messageToReply: ConversationMessageRow) => {
     const conversationId = selectedConversationIdRef.current;
     if (
       !conversationId ||
@@ -7173,7 +7144,7 @@ function Atendimento({
     repliesByConversationRef.current[conversationId] = messageToReply;
     setReplyingTo(messageToReply);
     window.requestAnimationFrame(focusComposerInput);
-  }
+  }, [focusComposerInput]);
 
   function cancelReply() {
     const conversationId = selectedConversationIdRef.current;
@@ -7230,34 +7201,10 @@ function Atendimento({
       event.currentTarget.form?.requestSubmit();
     }
   }
-  function focusComposerInput() {
-    const shouldUseMobileInput =
-      typeof window !== "undefined" && window.matchMedia("(max-width: 1279px)").matches;
-    const target = shouldUseMobileInput ? mobileInputRef.current : inputRef.current;
+  const retryFailedTextMessage = useCallback(async (message: ConversationMessageRow) => {
+    if (!activeConversationId || retryingMessageId) return;
 
-    target?.focus();
-  }
-
-  function getRetryableFailedTextBody(message: ConversationMessageRow) {
-    const type = message.type?.trim().toLowerCase() ?? "text";
-    const status = message.status?.trim().toLowerCase();
-
-    if (message.direction !== "outbound" || status !== "failed" || type !== "text") {
-      return null;
-    }
-
-    const failureSuffixIndex = message.body.lastIndexOf("\n\nFalha:");
-    const originalBody =
-      failureSuffixIndex >= 0 ? message.body.slice(0, failureSuffixIndex) : message.body;
-    const trimmedBody = originalBody.trim();
-
-    return trimmedBody || null;
-  }
-
-  async function retryFailedTextMessage(message: ConversationMessageRow) {
-    if (!selectedConversation || retryingMessageId) return;
-
-    const conversationId = selectedConversation.id;
+    const conversationId = activeConversationId;
     const originalBody = getRetryableFailedTextBody(message);
 
     if (!originalBody) return;
@@ -7269,7 +7216,7 @@ function Atendimento({
     } finally {
       if (!scope.aborted) setRetryingMessageId((current) => (current === message.id ? null : current));
     }
-  }
+  }, [activeConversationId, captureAttendanceView, onSendMessage, retryingMessageId]);
 
   function insertEmoji(emoji: string) {
     updateComposerMessage((current) => `${current}${emoji}`);
@@ -7910,14 +7857,14 @@ function Atendimento({
   return (
     <div
       className={clsx(
-        "grid h-full min-h-0 gap-3 overflow-hidden transition-[grid-template-columns] duration-300 ease-out md:gap-4",
+        "grid h-full min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-hidden transition-[grid-template-columns] duration-300 ease-out md:gap-4",
         aiSidebarCollapsed
           ? leftSidebarCollapsed
-            ? "xl:grid-cols-[400px_minmax(0,1fr)_64px]"
-            : "xl:grid-cols-[340px_minmax(0,1fr)_64px]"
+            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_64px]"
+            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_64px]"
           : leftSidebarCollapsed
-            ? "xl:grid-cols-[400px_minmax(0,1fr)_320px]"
-            : "xl:grid-cols-[340px_minmax(0,1fr)_320px]"
+            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_clamp(15rem,16.67vw,20rem)]"
+            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_clamp(15rem,16.67vw,20rem)]"
       )}
     >
       {transferOpen && selectedConversation && (
@@ -8027,106 +7974,29 @@ function Atendimento({
           </div>
         )}
         {selectedConversation && (
-          <div className="flex shrink-0 flex-col gap-2 border-b border-line/70 px-3 py-2 xl:hidden">
-            <div className="flex min-w-0 items-center gap-2">
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
-                onClick={() => {
-                  setMobileConversationOpen(false);
-                  setMobileDetailsOpen(false);
-                  setMobileActionsOpen(false);
-                }}
-              >
-                <ArrowRight className="h-4 w-4 rotate-180" />
-                Voltar
-              </button>
-              <div className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-50 text-sm font-black text-slate-700 shadow-sm ring-1 ring-slate-200">
-                {formatContactNameForUi(selectedConversation.contact.name)
-                  .slice(0, 1)
-                  .toUpperCase() || "C"}
-                <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 ring-1 ring-emerald-100" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="truncate text-sm font-black leading-5 text-slate-950">
-                  {formatContactNameForUi(selectedConversation.contact.name)}
-                </h3>
-                <p className="truncate text-xs font-medium text-slate-500">
-                  {selectedConversation.contact.phone ? (
-                    <button
-                      type="button"
-                      className="min-w-0 truncate rounded-sm text-left hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
-                      title="Clique para copiar"
-                      aria-label={`Copiar telefone ${formatPhoneForHeader(selectedConversation.contact.phone) || selectedConversation.contact.phone}`}
-                      onClick={() =>
-                        void copyConversationHeaderValue({
-                          label: "telefone",
-                          successMessage: "Telefone copiado",
-                          value: selectedConversation.contact.phone
-                        })
-                      }
-                    >
-                      {selectedConversation.contact.phone}
-                    </button>
-                  ) : (
-                    selectedConversation.contact.phone
-                  )}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
-                onClick={() => setMobileActionsOpen(true)}
-              >
-                Ações
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-blue-200 hover:bg-blue-50 hover:text-brand"
-                onClick={() => setMobileDetailsOpen(true)}
-              >
-                Detalhes
-              </button>
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 shadow-sm">
-                {conversationStatusLabels[selectedConversation.status] ?? selectedConversation.status}
-              </span>
-              <span
-                className="min-w-0 truncate rounded-full border border-blue-100 bg-blue-50/70 px-2 py-0.5 text-[11px] font-semibold text-blue-700 shadow-sm"
-                title={conversationChannelLabel ?? undefined}
-              >
-                {conversationChannelLabel}
-              </span>
-            </div>
-          </div>
+          <AttendanceMobileHeader
+            name={formatContactNameForUi(selectedConversation.contact.name)}
+            phone={selectedConversation.contact.phone}
+            phoneLabel={selectedContactPhoneLabel}
+            statusLabel={conversationStatusLabels[selectedConversation.status]}
+            channelLabel={conversationChannelLabel}
+            onBack={() => {
+              setMobileConversationOpen(false);
+              setMobileDetailsOpen(false);
+              setMobileActionsOpen(false);
+            }}
+            onCopyPhone={() => void copyConversationHeaderValue({
+              label: "telefone",
+              successMessage: "Telefone copiado",
+              value: selectedConversation.contact.phone
+            })}
+            onOpenActions={() => setMobileActionsOpen(true)}
+            onOpenDetails={() => setMobileDetailsOpen(true)}
+          />
         )}
 
-        <div className="hidden shrink-0 items-center gap-1 border-b border-line/70 px-2 py-1.5 md:px-3 xl:flex 2xl:gap-2 2xl:px-4">
-          <div className="flex min-w-0 w-[6rem] shrink-0 items-center gap-1 xl:w-[6.5rem] 2xl:w-[13rem] 2xl:gap-1.5">
-            {selectedConversation && (
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800 xl:hidden"
-                onClick={() => {
-                  setMobileConversationOpen(false);
-                  setMobileDetailsOpen(false);
-                  setMobileActionsOpen(false);
-                }}
-              >
-                <ArrowRight className="h-4 w-4 rotate-180" />
-                Voltar
-              </button>
-            )}
-            {selectedConversation && (
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-blue-200 hover:bg-blue-50 hover:text-brand xl:hidden"
-                onClick={() => setMobileDetailsOpen(true)}
-              >
-                Detalhes
-              </button>
-            )}
+        <div className="hidden shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line/70 px-3 py-2 xl:flex">
+          <div className="flex min-w-[12rem] flex-1 items-center gap-2">
             <div className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-50 text-sm font-black text-slate-700 shadow-sm ring-1 ring-slate-200 2xl:h-10 2xl:w-10">
               {formatContactNameForUi(selectedConversation?.contact.name)
                 .slice(0, 1)
@@ -8135,7 +8005,7 @@ function Atendimento({
             </div>
             <div className="flex min-w-0 flex-1 items-center gap-1">
               <h3
-                className="min-w-0 truncate text-sm font-black leading-5 text-slate-950 2xl:text-base"
+                className="min-w-0 break-words text-sm font-black leading-5 text-slate-950 2xl:text-base"
                 title={
                   selectedConversation
                     ? formatContactNameForUi(selectedConversation.contact.name)
@@ -8158,12 +8028,9 @@ function Atendimento({
               )}
             </div>
           </div>
-          {selectedConversation && (
-            <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
-          )}
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden 2xl:gap-2">
+          <div className="order-last flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <p
-              className="inline-flex min-w-0 basis-[6.25rem] items-center gap-1 truncate text-xs font-semibold text-slate-700 2xl:basis-[8.75rem]"
+              className="inline-flex max-w-full items-center gap-1 text-xs font-semibold text-slate-700"
               title={selectedConversation?.contact.phone ? "Clique para copiar" : selectedContactPhoneTitle}
             >
                 {selectedConversation && <Phone className="h-3.5 w-3.5 shrink-0 text-slate-500" />}
@@ -8188,10 +8055,9 @@ function Atendimento({
                 )}
               </p>
               {selectedConversation && (
-                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden 2xl:gap-2">
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
+                <div className="contents">
                   <span
-                    className="inline-flex min-w-[2rem] basis-[6rem] items-center gap-1 truncate text-xs font-semibold text-slate-700 2xl:basis-[7.75rem]"
+                    className="inline-flex max-w-full items-center gap-1 text-xs font-semibold text-slate-700"
                     title={
                       selectedConversation.contact.cpf
                         ? "Clique para copiar"
@@ -8219,18 +8085,16 @@ function Atendimento({
                       <span className="min-w-0 truncate">{selectedContactCpfLabel}</span>
                     )}
                   </span>
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
                   <span
-                    className="inline-flex min-w-[3rem] flex-1 items-center gap-1 truncate text-xs font-bold text-slate-800 2xl:min-w-[8rem]"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-bold text-slate-800"
                     title={conversationChannelLabel ?? undefined}
                   >
                     <MessageCircle className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                     <span className="min-w-0 truncate">{conversationHeaderChannelLabel}</span>
                   </span>
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
                   <span
                     className={clsx(
-                      "inline-flex min-w-[3rem] basis-[4.75rem] items-center gap-1 truncate text-xs font-semibold 2xl:basis-[8rem]",
+                      "inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-semibold",
                       selectedConversation.agent
                         ? "text-slate-800"
                         : "text-slate-600"
@@ -8244,7 +8108,7 @@ function Atendimento({
               )}
           </div>
           {selectedConversation && (
-            <div className="ml-auto flex shrink-0 items-center gap-0.5 2xl:gap-2">
+            <div className="ml-auto flex max-w-full flex-wrap items-center gap-1">
               {followUpSuccess && (
                   <span className="inline-flex h-8 items-center rounded-full bg-emerald-50 px-2.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-100">
                   {followUpSuccess}
@@ -8252,7 +8116,7 @@ function Atendimento({
               )}
               <button
                 type="button"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                 onClick={openScheduledReturns}
                 title="Retorno"
               >
@@ -8260,7 +8124,7 @@ function Atendimento({
               </button>
               <button
                 type="button"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                 onClick={openFollowUp}
                 title="Agendar"
               >
@@ -8269,7 +8133,7 @@ function Atendimento({
               {!selectedConversation.agent && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-70 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-70"
                   disabled={assigningConversationId === selectedConversation.id}
                   onClick={() => void submitAssign(selectedConversation.id)}
                   title="Assumir"
@@ -8284,7 +8148,7 @@ function Atendimento({
               {isAdmin && selectedConversation.agent && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                   onClick={() => setUnassignOpen(true)}
                   title="Devolver"
                 >
@@ -8294,7 +8158,7 @@ function Atendimento({
               {isAdmin && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                   onClick={() => setTransferOpen(true)}
                   title="Transferir"
                 >
@@ -8309,7 +8173,7 @@ function Atendimento({
                 onRemove={(tagId) => onRemoveTag(selectedConversation.id, tagId)}
               />
               <div
-                className="relative grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-within:border-slate-300 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-within:border-slate-300 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-blue-100"
                 title={`Status: ${
                   conversationStatusLabels[selectedConversation.status] ??
                   selectedConversation.status
@@ -8355,136 +8219,20 @@ function Atendimento({
           </div>
         )}
 
-        <div ref={viewport} onScroll={onTimelineScroll}
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain [overflow-anchor:none] bg-[linear-gradient(180deg,#FFFFFF_0%,#F8FAFC_100%)] p-5">
-          {selectedConversation && messageHistory && (
-            <div className="text-center text-sm text-slate-600">
-              {messageHistory.denied ? <p role="status">Histórico indisponível para esta conversa.</p> : messageHistory.error ? (
-                <button type="button" onClick={onRetryMessages} disabled={Boolean(messageHistory.busy)}
-                  className="rounded-full border border-line bg-white px-4 py-1.5 font-semibold hover:bg-slate-50">
-                  Tentar carregar mensagens novamente
-                </button>
-              ) : messageHistory.hasOlder ? (
-                <button type="button" onClick={onLoadOlderMessages} disabled={Boolean(messageHistory.busy)}
-                  className="rounded-full border border-line bg-white px-4 py-1.5 font-semibold hover:bg-slate-50 disabled:opacity-60">
-                  {messageHistory.busy === "older" ? "Carregando mensagens anteriores…" : "Carregar mensagens anteriores"}
-                </button>
-              ) : !messageHistory.ready || messageHistory.rebuilding ? <p role="status">Carregando mensagens…</p> :
-                selectedConversation.messages.length ? <p>Início do histórico</p> : <p>Nenhuma mensagem nesta conversa.</p>}
-            </div>
-          )}
-          {!selectedConversation && (
-            <div className="grid h-80 place-items-center text-center text-sm text-slate-500">
-              <div>
-                <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-brand">
-                  <MessageCircle className="h-5 w-5" />
-                </div>
-                <p className="mt-3 font-medium text-slate-700">
-                  Escolha uma conversa na lista para iniciar o atendimento.
-                </p>
-              </div>
-            </div>
-          )}
-          {selectedConversation?.messages.map((item, index, messages) => {
-            const side = item.direction === "outbound" ? "right" : "left";
-            const timelineEvent = getMessageTimelineEvent(item);
-            const previousMessage = messages[index - 1] ?? null;
-            const retryableTextBody = getRetryableFailedTextBody(item);
-            const isRetryingMessage = retryingMessageId === item.id;
+        <AttendanceTimeline
+          viewport={viewport}
+          onTimelineScroll={onTimelineScroll}
+          messages={selectedConversation?.messages}
+          contactName={formatContactNameForUi(selectedConversation?.contact.name)}
+          messageHistory={messageHistory}
+          onRetryMessages={onRetryMessages}
+          onLoadOlderMessages={onLoadOlderMessages}
+          retryingMessageId={retryingMessageId}
+          selectReplyMessage={selectReplyMessage}
+          retryFailedTextMessage={retryFailedTextMessage}
+        />
 
-            return (
-              <div key={item.id} data-message-id={item.id} className="space-y-3">
-                {shouldShowTimelineDateSeparator(item, previousMessage) && (
-                  <TimelineDateDivider date={item.createdAt} />
-                )}
-                {timelineEvent && (
-                  <TimelineEventMarker
-                    label={timelineEvent.label}
-                    detail={timelineEvent.detail}
-                    tone={timelineEvent.tone}
-                  />
-                )}
-                <ChatBubble
-                  side={side}
-                  status={item.status}
-                  readAt={item.readAt}
-                  timestamp={formatRelativeDate(item.createdAt)}
-                  isAiMessage={item.direction === "outbound" && item.senderType === "ai"}
-                  replyTo={item.replyTo}
-                  replyAuthor={
-                    item.replyTo?.direction === "outbound"
-                      ? "Você"
-                      : item.replyTo?.direction === "inbound"
-                        ? formatContactNameForUi(selectedConversation.contact.name)
-                        : "Mensagem respondida"
-                  }
-                  onReply={
-                    item.providerMessageId && !item.id.startsWith("optimistic-")
-                      ? () => selectReplyMessage(item)
-                      : undefined
-                  }
-                >
-                  {item.type === "audio" || item.mimeType?.startsWith("audio/") ? (
-                    <AudioMessage
-                      messageId={item.id}
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "image" || item.mimeType?.startsWith("image/") ? (
-                    <ImageMessage
-                      messageId={item.id}
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "document" || isDocumentMimeType(item.mimeType) ? (
-                    <DocumentMessage
-                      messageId={item.id}
-                      body={item.body}
-                      fileName={item.fileName}
-                      mimeType={item.mimeType}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "template" ? (
-                    <TemplateMessage
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      templateName={item.templateName}
-                      templateLanguage={item.templateLanguage}
-                      templateVariables={item.templateVariables}
-                      side={side}
-                    />
-                  ) : (
-                    item.body
-                  )}
-                </ChatBubble>
-                {retryableTextBody && (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      aria-label="Tentar enviar novamente esta mensagem"
-                      className="inline-flex items-center gap-1.5 rounded-full border border-rose-100 bg-white px-3 py-1 text-[11px] font-bold text-rose-600 shadow-sm transition hover:border-rose-200 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={isRetryingMessage}
-                      onClick={() => void retryFailedTextMessage(item)}
-                    >
-                      {isRetryingMessage && (
-                        <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-                      )}
-                      {isRetryingMessage ? "Tentando..." : "Tentar novamente"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        <form className="shrink-0 border-t border-slate-200 bg-white px-2 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
+        <form className="shrink-0 overflow-x-clip border-t border-slate-200 bg-white px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
           {composerError && (
             <div role="alert" className="mb-3 rounded-2xl border border-rose-100 bg-rose-50 px-3 py-2 text-sm text-rose-700">
               {composerError}
@@ -9232,757 +8980,7 @@ function ConversationTagSelector({
   );
 }
 
-type TimelineEventTone = "template" | "interaction" | "media" | "error";
-
-function isSameLocalDay(first: string, second: string) {
-  const firstDate = new Date(first);
-  const secondDate = new Date(second);
-
-  return (
-    firstDate.getFullYear() === secondDate.getFullYear() &&
-    firstDate.getMonth() === secondDate.getMonth() &&
-    firstDate.getDate() === secondDate.getDate()
-  );
-}
-
-function shouldShowTimelineDateSeparator(
-  message: ConversationMessageRow,
-  previousMessage: ConversationMessageRow | null
-) {
-  if (!previousMessage) return true;
-  return !isSameLocalDay(message.createdAt, previousMessage.createdAt);
-}
-
-function formatTimelineDate(value: string) {
-  const date = new Date(value);
-  const now = new Date();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-
-  if (isSameLocalDay(value, now.toISOString())) return "Hoje";
-  if (isSameLocalDay(value, yesterday.toISOString())) return "Ontem";
-
-  return date.toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric"
-  });
-}
-
-function cleanTimelineDetail(value?: string | null) {
-  if (!value) return null;
-  return value
-    .replace(/^Resposta interativa:\s*/i, "")
-    .replace(/\[Imagem no cabecalho\]/gi, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 90);
-}
-
-function getMessageTimelineEvent(message: ConversationMessageRow) {
-  const type = message.type?.toLowerCase() ?? "text";
-  const status = message.status?.toLowerCase() ?? "";
-
-  if (message.direction === "outbound" && status === "failed") {
-    return {
-      label: "Falha no envio",
-      detail: cleanTimelineDetail(message.body),
-      tone: "error" as TimelineEventTone
-    };
-  }
-
-  if (type === "button" || type === "interactive") {
-    return {
-      label: "Cliente respondeu botao",
-      detail: cleanTimelineDetail(message.body),
-      tone: "interaction" as TimelineEventTone
-    };
-  }
-
-  return null;
-}
-
-function TimelineDateDivider({ date }: { date: string }) {
-  return (
-    <div className="flex items-center justify-center">
-      <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500 shadow-sm">
-        {formatTimelineDate(date)}
-      </span>
-    </div>
-  );
-}
-
-function TimelineEventMarker({
-  label,
-  detail,
-  tone
-}: {
-  label: string;
-  detail?: string | null;
-  tone: TimelineEventTone;
-}) {
-  const Icon =
-    tone === "template"
-      ? Sparkles
-      : tone === "interaction"
-        ? MessageSquareText
-        : tone === "error"
-          ? AlertTriangle
-          : FileText;
-
-  return (
-    <div className="flex justify-center">
-      <div
-        className={clsx(
-          "inline-flex max-w-[86%] items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold shadow-sm",
-          tone === "template" && "border-blue-100 bg-blue-50 text-blue-700",
-          tone === "interaction" && "border-amber-100 bg-amber-50 text-amber-700",
-          tone === "media" && "border-slate-200 bg-white text-slate-600",
-          tone === "error" && "border-rose-100 bg-rose-50 text-rose-700"
-        )}
-      >
-        <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="shrink-0">{label}</span>
-        {detail && (
-          <span className="min-w-0 truncate border-l border-current/20 pl-2 font-semibold opacity-80">
-            {detail}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
-type ReplyPreviewSource = {
-  direction?: string | null;
-  type?: string | null;
-  body?: string | null;
-  fileName?: string | null;
-};
-
-function getReplyPreviewText(reply: ReplyPreviewSource) {
-  const type = reply.type?.trim().toLowerCase() || "text";
-  const body = reply.body?.trim();
-  const safeBody =
-    body && !/^https?:\/\/\S+$/i.test(body) ? body : null;
-  const fileName = reply.fileName?.trim();
-
-  if (type === "image") return safeBody ? `Imagem · ${safeBody}` : "Imagem";
-  if (type === "document") {
-    return fileName ? `Documento · ${fileName}` : "Documento";
-  }
-  if (type === "audio") return "Áudio";
-  if (type === "video") return safeBody ? `Vídeo · ${safeBody}` : "Vídeo";
-  if (type === "template") return safeBody || "Template";
-  return safeBody || "Mensagem respondida";
-}
-
-function ReplyQuote({
-  reply,
-  author,
-  side
-}: {
-  reply: ReplyPreviewSource;
-  author: string;
-  side: "left" | "right";
-}) {
-  return (
-    <div
-      className={clsx(
-        "mb-2 min-w-0 rounded-xl border-l-2 px-3 py-2 text-xs",
-        side === "right"
-          ? "border-white/70 bg-white/15 text-blue-50"
-          : "border-brand/70 bg-slate-50 text-slate-600"
-      )}
-    >
-      <p className={clsx("font-bold", side === "right" ? "text-white" : "text-slate-800")}>
-        {author}
-      </p>
-      <p className="mt-0.5 line-clamp-2 break-words opacity-90">
-        {getReplyPreviewText(reply)}
-      </p>
-    </div>
-  );
-}
-
-function ComposerReplyPreview({
-  message,
-  author,
-  onCancel
-}: {
-  message: ConversationMessageRow;
-  author: string;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-blue-100 bg-blue-50/70 px-3 py-2.5">
-      <Reply aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-      <div className="min-w-0 flex-1">
-        <p className="text-xs font-bold text-slate-800">Respondendo a {author}</p>
-        <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-600">
-          {getReplyPreviewText(message)}
-        </p>
-      </div>
-      <button
-        type="button"
-        aria-label="Cancelar resposta à mensagem"
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-500 transition hover:bg-white hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-        onClick={onCancel}
-      >
-        <X aria-hidden="true" className="h-4 w-4" />
-      </button>
-    </div>
-  );
-}
-
-function ChatBubble({
-  side,
-  status,
-  readAt,
-  timestamp,
-  isAiMessage,
-  replyTo,
-  replyAuthor,
-  onReply,
-  children
-}: {
-  side: "left" | "right";
-  status?: string;
-  readAt?: string | null;
-  timestamp?: string;
-  isAiMessage?: boolean;
-  replyTo?: ReplyPreviewSource | null;
-  replyAuthor?: string;
-  onReply?: () => void;
-  children: React.ReactNode;
-}) {
-  const rawStatus = status?.trim().toLowerCase();
-  const normalizedStatus =
-    rawStatus === undefined || rawStatus === ""
-      ? "sent"
-      : ["sending", "sent", "delivered", "read", "failed", "pending-confirmation"].includes(rawStatus)
-        ? rawStatus
-        : "unavailable";
-  const failed = normalizedStatus === "failed";
-  const showDeliveryStatus = side === "right";
-  const deliveryLabel =
-    normalizedStatus === "sending"
-      ? "Enviando..."
-      : normalizedStatus === "pending-confirmation"
-        ? "Aguardando confirmação"
-        : failed
-        ? "Falhou"
-        : normalizedStatus === "read"
-          ? "Visualizada"
-          : normalizedStatus === "delivered"
-            ? "Entregue"
-            : normalizedStatus === "unavailable"
-              ? "Status indisponível"
-              : "Enviada";
-  const DeliveryIcon =
-    normalizedStatus === "sending"
-      ? Loader2
-      : failed
-        ? AlertTriangle
-        : normalizedStatus === "sent"
-          ? Check
-          : normalizedStatus === "unavailable" || normalizedStatus === "pending-confirmation"
-            ? Clock3
-            : CheckCheck;
-
-  return (
-    <div className={clsx("flex", side === "right" && "justify-end")}>
-      <div className="max-w-[82%] sm:max-w-[74%]">
-        <div
-          className={clsx(
-            "whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-left text-sm leading-6 shadow-sm [overflow-wrap:anywhere]",
-            failed
-              ? "rounded-br-md border border-rose-100 bg-rose-50 text-rose-700"
-              : side === "right"
-              ? "rounded-br-md bg-brand text-white"
-              : "rounded-bl-md border border-line/70 bg-white text-slate-800"
-          )}
-        >
-          {replyTo && (
-            <ReplyQuote
-              reply={replyTo}
-              author={replyAuthor || "Mensagem respondida"}
-              side={side}
-            />
-          )}
-          {children}
-        </div>
-        {(timestamp || showDeliveryStatus) && (
-          <div
-            className={clsx(
-              "mt-1 flex items-center gap-1 px-1 text-[11px] text-slate-400",
-              side === "right" && "justify-end text-right"
-            )}
-          >
-            {timestamp && <span>{timestamp}</span>}
-            {isAiMessage && (
-              <span
-                aria-label="Mensagem enviada por IA"
-                className="inline-flex items-center gap-1 font-semibold text-saffron"
-                title="Mensagem enviada por IA"
-              >
-                <Sparkles className="h-3 w-3" />
-                IA
-              </span>
-            )}
-            {onReply && (
-              <button
-                type="button"
-                aria-label="Responder a esta mensagem"
-                className="ml-1 grid h-8 w-8 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                title="Responder"
-                onClick={onReply}
-              >
-                <Reply aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {showDeliveryStatus && (
-              <span
-                className={clsx(
-                  "inline-flex items-center gap-1 font-medium",
-                  normalizedStatus === "read" && "text-sky-500",
-                  normalizedStatus === "delivered" && "text-slate-500",
-                  normalizedStatus === "unavailable" && "text-slate-400",
-                  failed && "text-rose-600"
-                )}
-                title={
-                  normalizedStatus === "read" && readAt
-                    ? `Visualizada ${formatRelativeDate(readAt)}`
-                    : deliveryLabel
-                }
-              >
-                <DeliveryIcon
-                  className={clsx(
-                    "h-3 w-3",
-                    normalizedStatus === "sending" && "animate-spin"
-                  )}
-                />
-                {deliveryLabel}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 const commonEmojis = ["😀", "🙂", "😉", "👍", "🙏", "✅", "🔥", "🚀", "📌", "💬", "📄", "⏰", "❤️", "👏", "🤝", "💰"];
-
-function AudioMessage({
-  messageId,
-  body,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const [failed, setFailed] = useState(false);
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const label = body && !body.startsWith("[Audio:") ? body : "Audio";
-
-  return (
-    <div className="w-full min-w-[220px] max-w-sm">
-      <div className="mb-2 flex items-center gap-2 text-xs font-bold">
-        <span
-          className={clsx(
-            "grid h-7 w-7 place-items-center rounded-full",
-            side === "right" ? "bg-white/15 text-white" : "bg-blue-50 text-brand"
-          )}
-        >
-          <Mic className="h-3.5 w-3.5" />
-        </span>
-        <span className={side === "right" ? "text-white" : "text-slate-700"}>
-          {label}
-        </span>
-      </div>
-
-      {sourceUrl && !failed ? (
-        <audio
-          className={clsx(
-            "h-9 w-full min-w-0 rounded-full",
-            side === "right" && "[&::-webkit-media-controls-panel]:bg-blue-50"
-          )}
-          controls
-          preload="metadata"
-          src={sourceUrl}
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={sourceUrl || undefined}
-          download
-        >
-          Baixar audio
-        </a>
-      )}
-    </div>
-  );
-}
-
-function cleanImageCaption(body: string) {
-  return body
-    .replace(/^\[Imagem recebida\]\s*/i, "")
-    .replace(/^Imagem recebida\.?\s*/i, "")
-    .trim();
-}
-
-function ImageMessage({
-  messageId,
-  body,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const [failed, setFailed] = useState(false);
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const caption = cleanImageCaption(body);
-
-  return (
-    <div className="w-full max-w-[18rem] space-y-2 sm:max-w-sm">
-      {sourceUrl && !failed ? (
-        <a
-          className="block overflow-hidden rounded-2xl border border-white/20 bg-slate-100"
-          href={sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <NextImage
-            src={sourceUrl}
-            alt={caption || "Imagem recebida"}
-            width={640}
-            height={640}
-            loading="lazy"
-            className="max-h-80 w-full object-contain"
-            unoptimized
-            onError={() => setFailed(true)}
-          />
-        </a>
-      ) : (
-        <div
-          className={clsx(
-            "rounded-2xl border px-3 py-2 text-sm",
-            side === "right"
-              ? "border-white/20 bg-white/10 text-white"
-              : "border-slate-200 bg-white text-slate-700 shadow-sm"
-          )}
-        >
-          Imagem recebida
-        </div>
-      )}
-
-      {caption && (
-        <p className={clsx("text-sm", side === "right" ? "text-white" : "text-slate-700")}>
-          {caption}
-        </p>
-      )}
-
-      {sourceUrl && failed && (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Abrir imagem
-        </a>
-      )}
-    </div>
-  );
-}
-function isDocumentMimeType(mimeType?: string | null) {
-  if (!mimeType) return false;
-  const normalized = mimeType.toLowerCase();
-  return (
-    normalized === "application/pdf" ||
-    normalized.includes("word") ||
-    normalized.includes("spreadsheet") ||
-    normalized.includes("excel") ||
-    normalized.includes("powerpoint") ||
-    normalized === "application/msword" ||
-    normalized === "text/plain"
-  );
-}
-
-function resolveDocumentName({
-  fileName,
-  body,
-  mimeType
-}: {
-  fileName?: string | null;
-  body: string;
-  mimeType?: string | null;
-}) {
-  if (fileName?.trim()) return fileName.trim();
-
-  const fromBody = body.match(/Documento recebido:\s*(.+)$/i)?.[1]?.trim();
-  if (fromBody) return fromBody;
-
-  if (mimeType === "application/pdf") return "documento.pdf";
-  return "documento";
-}
-
-function getDocumentLabel(mimeType?: string | null) {
-  const normalized = mimeType?.toLowerCase() ?? "";
-  if (normalized === "application/pdf") return "PDF";
-  if (normalized.includes("word") || normalized === "application/msword") return "DOC";
-  if (normalized.includes("spreadsheet") || normalized.includes("excel")) return "XLS";
-  if (normalized.includes("powerpoint") || normalized.includes("presentation")) return "PPT";
-  return "ARQ";
-}
-
-function DocumentMessage({
-  messageId,
-  body,
-  fileName,
-  mimeType,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  fileName?: string | null;
-  mimeType?: string | null;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const downloadUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
-  const displayName = resolveDocumentName({ fileName, body, mimeType });
-  const documentLabel = getDocumentLabel(mimeType);
-  const isPdf = mimeType?.toLowerCase() === "application/pdf" || displayName.toLowerCase().endsWith(".pdf");
-
-  return (
-    <div
-      className={clsx(
-        "w-full min-w-[240px] max-w-sm rounded-2xl border p-3",
-        side === "right"
-          ? "border-white/20 bg-white/10 text-white"
-          : "border-slate-200 bg-white text-slate-800 shadow-sm"
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <span
-          className={clsx(
-            "grid h-10 w-10 shrink-0 place-items-center rounded-2xl",
-            side === "right" ? "bg-white/15 text-white" : "bg-rose-50 text-rose-600"
-          )}
-        >
-          <FileText className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span
-              className={clsx(
-                "rounded-md px-1.5 py-0.5 text-[10px] font-black",
-                side === "right" ? "bg-white/15 text-white" : "bg-slate-100 text-slate-600"
-              )}
-            >
-              {documentLabel}
-            </span>
-            <span className={clsx("text-xs font-semibold", side === "right" ? "text-white/75" : "text-slate-500")}>
-              Documento
-            </span>
-          </div>
-          {sourceUrl ? (
-            <a
-              className={clsx(
-                "mt-1 block truncate text-sm font-bold underline-offset-2 hover:underline",
-                side === "right" ? "text-white" : "text-slate-900"
-              )}
-              href={sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={displayName}
-            >
-              {displayName}
-            </a>
-          ) : (
-            <p className="mt-1 truncate text-sm font-bold" title={displayName}>
-              {displayName}
-            </p>
-          )}
-          <div className="mt-3 flex flex-wrap gap-2">
-            <a
-              className={clsx(
-                "inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition",
-                !sourceUrl && "pointer-events-none opacity-50",
-                side === "right"
-                  ? "bg-white text-brand hover:bg-blue-50"
-                  : "bg-brand text-white hover:bg-blue-700"
-              )}
-              href={sourceUrl || undefined}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              {isPdf ? "Visualizar" : "Abrir"}
-            </a>
-            <a
-              className={clsx(
-                "inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition",
-                !downloadUrl && "pointer-events-none opacity-50",
-                side === "right"
-                  ? "bg-white/15 text-white hover:bg-white/20"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              )}
-              href={downloadUrl || undefined}
-              download={displayName}
-            >
-              <Download className="h-3.5 w-3.5" />
-              Baixar
-            </a>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function resolveTemplateImageForDisplay({
-  mediaUrl,
-  templateName
-}: {
-  mediaUrl?: string | null;
-  templateName?: string | null;
-}) {
-  if (mediaUrl) return mediaUrl;
-  if (templateName === "inss_utilidade_01") return "/templates/inss_utilidade_01.jpg";
-  return null;
-}
-
-function TemplateMessage({
-  body,
-  mediaUrl,
-  templateName,
-  templateLanguage,
-  templateVariables,
-  side
-}: {
-  body: string;
-  mediaUrl?: string | null;
-  templateName?: string | null;
-  templateLanguage?: string | null;
-  templateVariables?: string | null;
-  side: "left" | "right";
-}) {
-  const [imageFailed, setImageFailed] = useState(false);
-  const imageUrl = resolveTemplateImageForDisplay({ mediaUrl, templateName });
-  const parsedVariables = parseTemplateVariablesForDisplay(templateVariables);
-  const cleanBody = imageUrl
-    ? body
-        .replace(/\[Imagem no cabecalho\]\s*/gi, "")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-    : body;
-
-  return (
-    <div className="space-y-3">
-      <div
-        className={clsx(
-          "rounded-2xl px-3 py-2 text-xs",
-          side === "right"
-            ? "bg-white/15 text-white/90 ring-1 ring-white/20"
-            : "bg-blue-50 text-slate-600 ring-1 ring-blue-100"
-        )}
-      >
-        <p className={clsx("text-[13px] font-black", side === "right" ? "text-white" : "text-brand")}>
-          {templateName ? `Template: ${templateName}` : "Template WhatsApp"}
-        </p>
-        {(templateLanguage || parsedVariables.length > 0) && (
-          <div className="mt-1 space-y-0.5">
-            {templateLanguage && <p>Idioma: {templateLanguage}</p>}
-            {parsedVariables.length > 0 && (
-              <p className="break-words">
-                Variaveis: {parsedVariables.join(", ")}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-      {imageUrl && !imageFailed && (
-        <div className="overflow-hidden rounded-2xl border border-white/20 bg-slate-100">
-          <NextImage
-            src={imageUrl}
-            alt={`Imagem do template ${templateName ?? "WhatsApp"}`}
-            width={1024}
-            height={1024}
-            className="h-auto w-full object-cover"
-            unoptimized
-            onError={() => setImageFailed(true)}
-          />
-        </div>
-      )}
-      {imageUrl && imageFailed && (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={imageUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Abrir imagem do template
-        </a>
-      )}
-      <div>{cleanBody}</div>
-    </div>
-  );
-}
-
-function parseTemplateVariablesForDisplay(value?: string | null) {
-  if (!value?.trim()) return [];
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    const variables = Array.isArray(parsed)
-      ? parsed
-      : parsed &&
-          typeof parsed === "object" &&
-          "variables" in parsed &&
-          Array.isArray((parsed as { variables?: unknown }).variables)
-        ? (parsed as { variables: unknown[] }).variables
-        : [];
-
-    return variables
-      .map((item) => String(item ?? "").trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
 
 function ComposerButton({
   title,
