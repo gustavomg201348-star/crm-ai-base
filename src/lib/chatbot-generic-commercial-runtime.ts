@@ -128,6 +128,10 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
 
   async function drain(reportError: (error: unknown) => void = () => {}) {
     if (database.provider !== "postgresql") return;
+    try {
+      const { revokeInvalidChatbotSessions } = await import("./chatbot-activation-revocation");
+      await revokeInvalidChatbotSessions(database);
+    } catch (error) { reportError(error); }
     const now = new Date();
     const operations = await db.outboundOperation.findMany({ where: { origin: commercialOutboundOrigin, status: "DISPATCHING",
       dispatchDeadline: { lte: now } }, orderBy: { dispatchDeadline: "asc" }, take: 20 });

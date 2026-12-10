@@ -9,6 +9,7 @@ import type { ChatbotDefinition } from "@/lib/chatbot-definition";
 import { setCampaignChatbotEnabled } from "./CampaignChatbotControl";
 import { ChatbotDraftManager } from "./chatbot-visual/ChatbotDraftManager";
 import ChatbotTriggerBindings from "./ChatbotTriggerBindings";
+import ChatbotActivationControls from "./ChatbotActivationControls";
 
 const ChatbotFlowViewer = dynamic(() => import("./chatbot-visual/ChatbotFlowViewer"), {
   ssr: false,
@@ -86,12 +87,14 @@ export function ChatbotCenter() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const inFlight = useRef(false);
+  const readSequence = useRef(0);
 
   const read = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++readSequence.current;
     const response = await fetch("/api/chatbot/center", { cache: "no-store", signal });
     if (!response.ok) throw new Error("Não foi possível consultar a Central do Chatbot.");
     const payload: ChatbotCenterData = await response.json();
-    if (!signal?.aborted) setData(payload);
+    if (!signal?.aborted && sequence === readSequence.current) setData(payload);
   }, []);
 
   useEffect(() => {
@@ -101,7 +104,9 @@ export function ChatbotCenter() {
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
-    return () => controller.abort();
+    const refresh = () => { void read(controller.signal).catch(() => setError("Estado não confirmado. Atualize a Central.")); };
+    window.addEventListener("qevora:chatbot-activation-changed", refresh);
+    return () => { controller.abort(); window.removeEventListener("qevora:chatbot-activation-changed", refresh); };
   }, [read]);
 
   async function run(action: string, update?: () => Promise<unknown>) {
@@ -112,6 +117,7 @@ export function ChatbotCenter() {
     try {
       await update?.();
       await read();
+      if (update) window.dispatchEvent(new Event("qevora:chatbot-activation-changed"));
     } catch (cause) {
       setData(null);
       setError(cause instanceof Error ? cause.message : "Não foi possível confirmar a alteração.");
@@ -177,6 +183,7 @@ export function ChatbotCenter() {
       </section>
 
       {data && <>
+        <ChatbotActivationControls />
         <ChatbotTriggerBindings />
         <ChatbotDraftManager onPublished={() => void read().catch(() => setError("A versão foi publicada. Atualize a Central para consultar o novo estado."))} published={data.flows.flatMap(flow => flow.versionId && flow.definition ? [{
           id: flow.versionId, label: [flow.name, "v" + flow.version, ...(campaignNamesByFlow.get(flow.id) ?? [])].join(" · ")

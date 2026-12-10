@@ -46,11 +46,11 @@ test("additive trigger migration preserves populated CLT records and supports ap
     // Compare the full legacy projection across both subsequent migrations. Prisma's current
     // default SELECT includes the new fields and is intentionally not used against the older schema.
     const legacy = () => Promise.all([
-      db.$queryRaw`SELECT to_jsonb(c) - ARRAY['genericChatbotCommercialEnabled','genericChatbotCommercialAuthorizedAt','genericChatbotCommercialAuthorizedByUserId'] AS row
+      db.$queryRaw`SELECT to_jsonb(c) - ARRAY['genericChatbotCommercialEnabled','genericChatbotCommercialAuthorizedAt','genericChatbotCommercialAuthorizedByUserId','chatbotControlRevision','genericChatbotCommercialEpoch'] AS row
         FROM "Company" c ORDER BY id`,
       db.campaign.findMany(), db.chatbotFlow.findMany(), db.chatbotFlowVersion.findMany(),
       db.cltChatbotCampaignBinding.findMany(),
-      db.$queryRaw`SELECT to_jsonb(s) - ARRAY['commercialBindingEventId','commercialInboundEventId','commercialAuthorizedAt'] AS row
+      db.$queryRaw`SELECT to_jsonb(s) - ARRAY['commercialBindingEventId','commercialInboundEventId','commercialAuthorizedAt','commercialActivationEventId'] AS row
         FROM "ChatbotSession" s ORDER BY id`,
       db.chatbotEvent.findMany(), db.outboundOperation.findMany()
     ]);
@@ -58,6 +58,12 @@ test("additive trigger migration preserves populated CLT records and supports ap
     await migrate(path.resolve("prisma/schema.postgres.prisma"));
     assert.deepEqual(await legacy(), before);
     assert.equal((await db.company.findUniqueOrThrow({ where: { id: company.id } })).genericChatbotCommercialEnabled, false);
+    const upgraded = await db.company.findUniqueOrThrow({ where: { id: company.id } });
+    assert.equal(upgraded.chatbotControlRevision, 0);
+    assert.equal(upgraded.genericChatbotCommercialEpoch, BigInt(0));
+    assert.equal((await db.chatbotSession.findUniqueOrThrow({ where: { id: sessionId } })).commercialActivationEventId, null);
+    assert.equal(await db.chatbotActivationControl.count(), 0);
+    assert.equal(await db.chatbotActivationEvent.count(), 0);
     assert.equal(await db.chatbotTriggerBinding.count(), 0); assert.equal(await db.chatbotTriggerBindingEvent.count(), 0);
     // The pre-07B foundation API still reads the same published CLT version and session.
     assert.equal((await foundation.getPublishedVersion({ companyId: company.id, flowId: draft.flow.id }))?.id, version.id);
