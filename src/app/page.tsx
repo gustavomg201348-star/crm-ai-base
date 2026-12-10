@@ -22,6 +22,8 @@ import { formatRelativeDate } from "@/lib/format-relative-date";
 import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
 import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
+import { createManualMediaIntentController } from "@/lib/manual-media-intent-client";
+import type { MediaDeliveryState } from "@/lib/manual-media-delivery";
 import { AttendanceInteractionScope, confirmsTextIntent, hasRecordedTextIntent, readScopedAttendanceResponse } from "@/lib/attendance-interaction-scope";
 import { attendanceMetadataTimeoutMs, withAttendanceDeadline } from "@/lib/attendance-request-deadline";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
@@ -1621,6 +1623,13 @@ export default function Home() {
     return controller;
   }, [intentControllers, session?.company.id, session?.user.id]);
   const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string } | null>(null);
+  const [mediaControllers] = useState(() => new Map<string, ManualTextIntentController>());
+  const mediaIntents = useMemo(() => {
+    const namespace = `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`;
+    const controller = mediaControllers.get(namespace) ?? createManualMediaIntentController(namespace, () => window.sessionStorage);
+    mediaControllers.set(namespace, controller); return controller;
+  }, [mediaControllers, session?.company.id, session?.user.id]);
+  const [mediaDeliveryNotice, setMediaDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string; delivery?: MediaDeliveryState; confirmed?: boolean } | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [kanbanStages, setKanbanStages] = useState<KanbanStage[]>([]);
   const [conversationList, setConversationList] = useState<ConversationRow[]>([]);
@@ -1889,12 +1898,14 @@ export default function Home() {
     notificationsLoadedRef.current = false;
     setTextDeliveryNotice(null);
     setOptimisticMessage(null);
+    setMediaDeliveryNotice(null);
     setAppError("");
   }, [attendanceScope]);
 
   useLayoutEffect(() => {
     attendanceScope.select(historyKey, historyId);
     setTextDeliveryNotice(null);
+    setMediaDeliveryNotice(null);
     setOptimisticMessage(null);
     setNewConversationSaving(false);
   }, [attendanceScope, historyKey, historyId, epoch]);
@@ -1909,6 +1920,16 @@ export default function Home() {
         message: "Há uma intenção anterior pendente nesta conversa. Verifique o resultado antes de repetir o envio." });
     } catch { setAppError("Não foi possível consultar a intenção de envio desta sessão."); }
   }, [attendanceScope, historyId, historyKey, history?.denied, textIntents]);
+
+  useEffect(() => {
+    if (!historyId || history?.denied) return;
+    const signal = attendanceScope.conversationSignal(historyId);
+    if (signal.aborted) return;
+    try {
+      const intentId = mediaIntents.peek(historyId);
+      if (intentId) setMediaDeliveryNotice({ signal, intentId, message: "Há uma intenção de mídia pendente. Verifique sem reenviar antes de continuar." });
+    } catch { setAppError("Não foi possível consultar a intenção de mídia desta sessão."); }
+  }, [attendanceScope, historyId, historyKey, history?.denied, mediaIntents]);
 
   useEffect(() => {
     if (!historyId || !history?.messages.length || attendanceScope.conversationSignal(historyId).aborted) return;
@@ -3686,28 +3707,62 @@ export default function Home() {
     try { textIntents.abandon(conversationId); clearPendingTextPreview(signal); setTextDeliveryNotice(null); setAppError(""); }
     catch { setAppError("Aguarde a solicitação em andamento antes de criar outra intenção."); }
   }
-  async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false) {
-    const formData = new FormData();
-    formData.set("file", file);
-    if (caption?.trim()) formData.set("caption", caption.trim());
-    if (recordedAudio) formData.set("recordedAudio", "true");
-
-    const signal = attendanceScope.conversationSignal(conversationId);
-    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/messages/media`, {
-      method: "POST",
-      body: formData
-    }));
-    if (!result || signal.aborted) return;
-    const { response, data } = result;
-    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
-      const data = (await response.json().catch(() => null)) as
-        | { error?: string }
-        | null;
-      throw new Error(data?.error ?? "Nao foi possivel enviar arquivo.");
+  async function mediaRequest(conversationId: string, form: FormData, intentId: string, signal: AbortSignal) {
+    try {
+      const result = await withAttendanceDeadline(deadline => readScopedAttendanceResponse<{
+        conversation?: ConversationRow; error?: string; delivery?: MediaDeliveryState
+      }>(deadline, () => fetch(`/api/conversations/${conversationId}/messages/media`, { method: "POST", body: form, signal: deadline })), signal, 180_000);
+      if (!result || signal.aborted) return false;
+      const { response, data } = result;
+      if ([401, 403, 404].includes(response.status)) {
+        if (response.status === 401) setSession(null); else setSelectedConversation(null);
+        return false;
+      }
+      if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+        mergeConversation(data.conversation, "send-media-response", signal);
+        if (mediaIntents.peek(conversationId) === intentId) mediaIntents.complete(conversationId);
+        setMediaDeliveryNotice({ signal, intentId, delivery: data.delivery, confirmed: true, message: "Mídia enviada e confirmada no histórico." });
+        signalAttendanceUpdate(); return true;
+      }
+      setMediaDeliveryNotice({ signal, intentId, delivery: data?.delivery?.intentId === intentId ? data.delivery : undefined,
+        message: data?.error ?? "Resultado da mídia incerto. Verifique o envio anterior sem reenviar." });
+      return false;
+    } catch {
+      if (!signal.aborted) setMediaDeliveryNotice({ signal, intentId, message: "Resultado da mídia incerto. Preserve o arquivo e verifique sem reenviar." });
+      return false;
     }
-
-    mergeConversation(data.conversation, "send-media-response", signal);
-    if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
+  }
+  async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false, replyToMessageId?: string) {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return false;
+    return mediaIntents.run(conversationId, async intentId => {
+      const retryUpload = mediaDeliveryNotice?.intentId === intentId && mediaDeliveryNotice.delivery?.canRetryUpload;
+      const form = new FormData();form.set("file", file);form.set("intentId", intentId);
+      if (caption?.trim()) form.set("caption", caption.trim());
+      if (recordedAudio) form.set("recordedAudio", "true");
+      if (replyToMessageId) form.set("replyToMessageId", replyToMessageId);
+      if (retryUpload) form.set("retryUpload", "true");
+      setMediaDeliveryNotice({ signal, intentId, message: "Enviando mídia…" });
+      return mediaRequest(conversationId, form, intentId, signal);
+    });
+  }
+  async function verifyPendingMedia() {
+    const conversationId = selectedConversationRef.current;
+    if (!conversationId) return;
+    const signal = attendanceScope.conversationSignal(conversationId);
+    try {
+      if (!mediaIntents.peek(conversationId)) return;
+      await mediaIntents.run(conversationId, intentId => {
+        const form = new FormData();form.set("intentId", intentId);form.set("reconcileOnly", "true");
+        return mediaRequest(conversationId, form, intentId, signal);
+      });
+    } catch { if (!signal.aborted) setAppError("Não foi possível verificar a intenção de mídia."); }
+  }
+  function startAnotherMediaIntent() {
+    const id = selectedConversationRef.current;
+    if (!id || !window.confirm("O envio anterior pode ter sido aceito. Uma nova intenção pode duplicar a mídia. Deseja continuar?")) return;
+    try { mediaIntents.abandon(id);setMediaDeliveryNotice(null); }
+    catch { setAppError("Aguarde a solicitação de mídia em andamento."); }
   }
 
   async function handleLoadTemplates(conversationId: string) {
@@ -4674,6 +4729,15 @@ export default function Home() {
               </div>
             </div>
           )}
+          {active === "atendimento" && historyId && !history?.denied && mediaDeliveryNotice && !mediaDeliveryNotice.signal.aborted && (
+            <div role="status" className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p>{mediaDeliveryNotice.message}</p>
+              {!mediaDeliveryNotice.confirmed && <div className="mt-2 flex flex-wrap gap-3">
+                <button type="button" className="font-semibold underline" onClick={() => void verifyPendingMedia()}>Verificar mídia sem reenviar</button>
+                <button type="button" className="underline" onClick={startAnotherMediaIntent}>Criar outra intenção de mídia</button>
+              </div>}
+            </div>
+          )}
           {active === "dashboard" && (
             <Dashboard
               userName={session.user.name}
@@ -4733,6 +4797,7 @@ export default function Home() {
                 onTransferConversation={handleTransferConversation}
                 onSendMessage={handleSendMessage}
                 onSendMedia={handleSendMedia}
+                completedMediaIntent={mediaDeliveryNotice && !mediaDeliveryNotice.signal.aborted && mediaDeliveryNotice.confirmed ? mediaDeliveryNotice.intentId : null}
                 onLoadTemplates={handleLoadTemplates}
                 onSendTemplate={handleSendTemplate}
                 onUpdateStatus={handleConversationStatus}
@@ -6704,6 +6769,7 @@ function Atendimento({
   onTransferConversation,
   onSendMessage,
   onSendMedia,
+  completedMediaIntent,
   onLoadTemplates,
   onSendTemplate,
   onUpdateStatus,
@@ -6751,7 +6817,8 @@ function Atendimento({
     body: string,
     replyToMessageId?: string
   ) => Promise<boolean>;
-  onSendMedia: (conversationId: string, file: File, caption?: string, recordedAudio?: boolean) => Promise<void>;
+  onSendMedia: (conversationId: string, file: File, caption?: string, recordedAudio?: boolean, replyToMessageId?: string) => Promise<boolean>;
+  completedMediaIntent: string | null;
   onLoadTemplates: (conversationId: string) => Promise<WhatsAppTemplateRow[]>;
   onSendTemplate: (
     conversationId: string,
@@ -6786,6 +6853,7 @@ function Atendimento({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ConversationMessageRow | null>(null);
   const [sendingAttachment, setSendingAttachment] = useState(false);
+  const mediaFilesInFlight = useRef(new Map<string, File>());
   const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
@@ -6797,6 +6865,17 @@ function Atendimento({
   const [templateValues, setTemplateValues] = useState<string[]>([]);
   const [templateVariableDialogOpen, setTemplateVariableDialogOpen] = useState(false);
   const { filePreview, audioPreview, setFilePreview, setAudioPreview } = useAttendanceAttachments(selectedConversation?.id ?? null);
+  const currentMediaFiles = useRef({ file: filePreview?.file, audio: audioPreview?.file });
+  currentMediaFiles.current = { file: filePreview?.file, audio: audioPreview?.file };
+  useEffect(() => {
+    const id = selectedConversation?.id;
+    if (!id || !completedMediaIntent) return;
+    const sent = mediaFilesInFlight.current.get(id);
+    if (!sent) return;
+    mediaFilesInFlight.current.delete(id);
+    if (currentMediaFiles.current.file === sent) setFilePreview(null);
+    if (currentMediaFiles.current.audio === sent) setAudioPreview(null);
+  }, [completedMediaIntent, selectedConversation?.id, setFilePreview, setAudioPreview]);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferSaving, setTransferSaving] = useState(false);
   const [transferError, setTransferError] = useState("");
@@ -7338,10 +7417,13 @@ function Atendimento({
     setComposerError("");
     const scope = captureAttendanceView();
     try {
-      await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio);
+      mediaFilesInFlight.current.set(selectedConversation.id, preview.file);
+      const confirmed = await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio, replyingTo?.id);
       if (scope.aborted) return;
-      setFilePreview(null);
-      setAudioPreview(null);
+      if (!confirmed) return;
+      if (currentMediaFiles.current.file === preview.file) setFilePreview(null);
+      if (currentMediaFiles.current.audio === preview.file) setAudioPreview(null);
+      mediaFilesInFlight.current.delete(selectedConversation.id);
     } catch (error) {
       if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
     } finally {

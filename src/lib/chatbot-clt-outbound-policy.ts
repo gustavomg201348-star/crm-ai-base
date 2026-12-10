@@ -52,7 +52,7 @@ export async function requireCltHumanSend(db: Reader, scope: AuthorityScope, use
 }
 
 export async function withCltHumanSend<T>(db: PrismaClient, scope: AuthorityScope, userId: string, send: () => Promise<T>,
-  delivery?: { logicalKey: string }): Promise<T> {
+  delivery?: { logicalKey: string; beforeAuthority?: (tx: Prisma.TransactionClient) => Promise<void> }): Promise<T> {
   if (!await requireCltHumanSend(db, scope, userId)) return send();
   const database = { db, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" as const : "sqlite" as const };
   const storage = authorityStorage(database);
@@ -63,6 +63,7 @@ export async function withCltHumanSend<T>(db: PrismaClient, scope: AuthorityScop
   try {
     const current = await storage.transaction(async tx => {
       const conversation = await storage.lockConversation(tx, scope.companyId, scope.conversationId);
+      await delivery?.beforeAuthority?.(tx);
       if (conversation.channelId !== scope.channelId || conversation.agentId !== userId) throw new CltPilotSendConflict();
       await requireCltHumanSend(tx, scope, userId);
       if (!await tx.conversationAuthority.findFirst({ where: scope })) {

@@ -193,25 +193,25 @@ test("rota resolve acesso antes de interpretar multipart", () => {
   assert.ok(source.indexOf("await resolveConversationAccess") < source.indexOf("request.formData()"));
 });
 
-test("catch da rota de media nao usa id bruto para persistir falha", () => {
+test("catch da rota de media nao fabrica Message de falha para um resultado incerto", () => {
   const source = readFileSync(
     "src/app/api/conversations/[id]/messages/media/route.ts",
     "utf8"
   );
   const catchSource = source.slice(source.indexOf("} catch (error)"));
-  const failedWriteSource = catchSource.slice(0, catchSource.indexOf("safeLogError"));
-  assert.ok(catchSource.includes("if (authorizedConversation)"));
-  assert.ok(failedWriteSource.includes("conversationId: authorizedConversation.id"));
-  assert.ok(!failedWriteSource.includes("conversationId: context.params.id"));
+  assert.ok(catchSource.includes("error instanceof ManualMediaDeliveryError"));
+  assert.ok(!catchSource.includes("saveFailedOutboundMessage"));
+  assert.ok(!catchSource.includes("message.create"));
 });
 
-test("fluxo autorizado preserva envio e falha de provider scoped", () => {
+test("fluxo autorizado usa intencao duravel e mantem binding de empresa/conversa", () => {
   const source = readFileSync(
     "src/app/api/conversations/[id]/messages/media/route.ts",
     "utf8"
   );
-  assert.ok(source.includes("await sendConversationMedia"));
-  assert.ok(source.includes("conversationId: authorizedConversation.id"));
-  assert.ok(source.includes("companyId: authorizedConversation.companyId"));
-  assert.ok(source.includes("await saveFailedOutboundMessage"));
+  assert.ok(source.includes("await service.send"));
+  assert.ok(source.includes("conversationId: access.conversation.id"));
+  assert.ok(source.includes("fresh.user.companyId === session.companyId"));
+  assert.ok(source.includes("intentId: form.get(\"intentId\")"));
+  assert.ok(!source.includes("await sendConversationMedia"));
 });

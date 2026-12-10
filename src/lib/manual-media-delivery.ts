@@ -1,0 +1,266 @@
+import { createHash, randomUUID } from "node:crypto";
+import { Prisma, type ManualMediaSendIntent } from "@prisma/client";
+import type { SessionUser } from "./auth";
+import { authorityStorage, type AuthorityDatabase } from "./conversation-authority-storage";
+import { canAccessConversation } from "./permissions";
+import { normalizeContactPhone } from "./contacts";
+import { isOpenCreditConversation, openCreditChannelRef, resolveConversationChannelId } from "./conversation-channel.service";
+import { requireCltHumanSend, withCltHumanSend } from "./chatbot-clt-outbound-policy";
+import { resolveChannelAccessToken } from "./channel-secrets";
+import { readMetaMessageId, sendMetaMediaMessage, uploadMetaMedia, type MetaMediaType } from "./meta-whatsapp";
+import { allowedMediaTypes, maxMediaSize, normalizeMimeType, prepareMediaForMeta, resolveMetaMediaType } from "./whatsapp-media.service";
+import { validSendIntentId } from "./manual-text-delivery";
+import { resolveOutboundReplyContext, type OutboundReplyContext } from "./outbound-message-reply";
+import { createActivity } from "./activities";
+import { conversationInclude, mapConversation } from "./conversations";
+import { createOutboundOperationService } from "./outbound-operation.service";
+
+export const MEDIA_UPLOAD_LEASE_MS = 180_000;
+export const MEDIA_UPLOAD_REUSE_MS = 15 * 60_000; // Local conservative cache, not a claim of Meta validity.
+export const MEDIA_DISPATCH_TIMEOUT_MS = 15_000;
+const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+type Snapshot = { status: string; agentId: string | null; authority: { id: string; generation: string } | null; reply: OutboundReplyContext | null };
+export type ManualMediaInput = { session: SessionUser; conversationId: string; intentId: unknown;
+  file?: { fileName: string; mimeType: string; bytes: Buffer; recordedAudio?: boolean };
+  caption?: string; replyToMessageId?: string; reconcileOnly?: boolean; retryUpload?: boolean;
+  signal?: AbortSignal; authorize?: (tx: Prisma.TransactionClient) => Promise<boolean> };
+export type MediaDeliveryState = { intentId: string; state: string; canRetry: boolean; canRetryUpload: boolean };
+export class ManualMediaDeliveryError extends Error {
+  constructor(readonly code: string, readonly status: number, readonly delivery?: MediaDeliveryState) { super(code); }
+}
+const deliveryState = (row: ManualMediaSendIntent): MediaDeliveryState => ({ intentId: row.intentId, state: row.status,
+  canRetry: ["PREPARED", "UPLOADED"].includes(row.status),
+  canRetryUpload: row.status === "UPLOADING" && !!row.uploadLeaseUntil && row.uploadLeaseUntil.getTime() <= Date.now() });
+function deny(code: string, status = 409): never { throw new ManualMediaDeliveryError(code, status); }
+const channelDigest = (channel: { id: string; phoneNumberId: string | null; wabaId: string | null }) => digest(JSON.stringify([channel.id, channel.phoneNumberId, channel.wabaId]));
+
+/** Only this ledger owns manual-media retries. Binary data lives in request memory, never in the ledger. */
+export type ManualMediaTransport = { prepare: typeof prepareMediaForMeta;
+  upload: (input: Parameters<typeof uploadMetaMedia>[0]) => Promise<{ id: string }>;
+  send: (input: Parameters<typeof sendMetaMediaMessage>[0]) => Promise<unknown> };
+export function createManualMediaDelivery(database: AuthorityDatabase, transport: ManualMediaTransport = {
+  prepare: prepareMediaForMeta, upload: uploadMetaMedia, send: sendMetaMediaMessage
+}) {
+  const { db } = database, storage = authorityStorage(database);
+  const nativeKey = (row: ManualMediaSendIntent) => "manual-media:" + row.id + ":" + row.attempts;
+  async function access(tx: Prisma.TransactionClient, input: ManualMediaInput, row: ManualMediaSendIntent) {
+    if (row.companyId !== input.session.companyId || row.actorUserId !== input.session.id || row.conversationId !== input.conversationId) deny("MEDIA_INTENT_CONFLICT");
+    const actor = await storage.actor(tx, row.companyId, row.actorUserId);
+    const c = await tx.conversation.findFirst({ where: { id: row.conversationId, contactId: row.contactId,
+      contact: { companyId: row.companyId, archivedAt: null } }, include: { contact: true, channelRef: openCreditChannelRef } });
+    if (!c || isOpenCreditConversation(c) || resolveConversationChannelId(c) && resolveConversationChannelId(c) !== row.channelId) deny("FORBIDDEN", 403);
+    if (!canAccessConversation({ session: actor as SessionUser, agentId: c.agentId })) deny("FORBIDDEN", 403);
+    return c;
+  }
+  const fingerprint = (input: ManualMediaInput, destination: string, channel: string) => digest(JSON.stringify([
+    input.session.id, input.conversationId, destination, channel, digest(input.file!.bytes), input.file!.bytes.length,
+    input.file!.fileName, input.file!.mimeType, !!input.file!.recordedAudio, input.caption ?? "", input.replyToMessageId ?? null
+  ]));
+  async function prepare(input: ManualMediaInput) {
+    return storage.transaction(async tx => {
+      const existing = await tx.manualMediaSendIntent.findUnique({ where: { companyId_intentId: { companyId: input.session.companyId, intentId: input.intentId as string } } });
+      if (existing) {
+        await access(tx, input, existing);
+        if (!input.reconcileOnly && existing.fingerprint !== fingerprint(input, existing.destinationDigest, existing.channelDigest)) deny("MEDIA_INTENT_CONFLICT");
+        return existing;
+      }
+      if (input.reconcileOnly) deny("MEDIA_INTENT_NOT_FOUND", 404);
+      const actor = await storage.actor(tx, input.session.companyId, input.session.id);
+      const c = await tx.conversation.findFirst({ where: { id: input.conversationId, contact: { companyId: input.session.companyId, archivedAt: null } },
+        include: { contact: true, channelRef: openCreditChannelRef } });
+      if (!c) deny("NOT_FOUND", 404);
+      if (isOpenCreditConversation(c) || !canAccessConversation({ session: actor as SessionUser, agentId: c.agentId })) deny("FORBIDDEN", 403);
+      const resolvedChannelId = resolveConversationChannelId(c);
+      const channels = await tx.channel.findMany({ where: { companyId: input.session.companyId, provider: "meta", type: "whatsapp",
+        ...(resolvedChannelId ? { id: resolvedChannelId } : { status: { in: ["ACTIVE", "CONNECTED"] } }) }, take: 2 });
+      if (channels.length !== 1 || !channels[0].phoneNumberId) deny("MEDIA_CHANNEL_UNAVAILABLE", 409);
+      const channel = channels[0], destination = normalizeContactPhone(c.contact.phone);
+      if (!destination) deny("INVALID_REQUEST", 400);
+      await requireCltHumanSend(tx, { companyId: c.contact.companyId, channelId: channel.id, conversationId: c.id }, actor.id);
+      const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: c.id } });
+      if (authority?.state === "CHATBOT") deny("CONFLICT");
+      const reply = await resolveOutboundReplyContext({ replyToMessageId: input.replyToMessageId, companyId: input.session.companyId,
+        conversationId: c.id, channelId: c.channelId, findSource: ({ messageId, companyId, conversationId, channelId }) => tx.message.findFirst({
+          where: { id: messageId, conversationId, conversation: { channelId, contact: { companyId } } }, include: { conversation: { include: { contact: true } } } }) });
+      const snapshot: Snapshot = { status: c.status, agentId: c.agentId, authority: authority ? { id: authority.id, generation: String(authority.generation) } : null, reply };
+      const target = digest(destination), binding = channelDigest(channel);
+      return tx.manualMediaSendIntent.create({ data: { companyId: input.session.companyId, actorUserId: actor.id, intentId: input.intentId as string,
+        channelId: channel.id, conversationId: c.id, contactId: c.contactId, destinationDigest: target, channelDigest: binding,
+        fingerprint: fingerprint(input, target, binding), contentDigest: digest(input.file!.bytes), byteSize: input.file!.bytes.length,
+        fileName: input.file!.fileName, mimeType: input.file!.mimeType, recordedAudio: !!input.file!.recordedAudio,
+        caption: input.caption ?? "", snapshot: JSON.stringify(snapshot) } });
+    });
+  }
+  async function acknowledge(row: ManualMediaSendIntent, providerMessageId: string) {
+    const ack = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, companyId: row.companyId,
+      dispatchToken: row.dispatchToken, status: { in: ["DISPATCHING", "UNKNOWN", "ACCEPTED"] },
+      OR: [{ providerMessageId: null }, { providerMessageId }] }, data: { status: "ACCEPTED", providerMessageId, lastErrorCode: null } });
+    if (!ack.count) {
+      const current = await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
+      if (current.status !== "COMPLETED" || current.providerMessageId !== providerMessageId) deny("MEDIA_SEND_UNCERTAIN");
+    }
+  }
+  async function nativeReceipt(row: ManualMediaSendIntent) {
+    return db.outboundOperation.findUnique({ where: { companyId_channelId_logicalKey: {
+      companyId: row.companyId, channelId: row.channelId, logicalKey: nativeKey(row) } } });
+  }
+  async function complete(row: ManualMediaSendIntent, input: ManualMediaInput) {
+    const native = await nativeReceipt(row);
+    if (native?.status === "DISPATCHING" && native.origin === "HUMAN" && native.actorUserId === row.actorUserId &&
+      native.conversationId === row.conversationId && native.reservationToken && row.providerMessageId) {
+      await createOutboundOperationService(database).finish({ companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId,
+        operationId: native.id, token: native.reservationToken, status: "SENT", providerMessageId: row.providerMessageId });
+    }
+    if (native?.status === "UNKNOWN") throw new ManualMediaDeliveryError("MEDIA_ACCEPTED_PENDING", 503, deliveryState(row));
+    const result = await storage.transaction(async tx => {
+      if (database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "ManualMediaSendIntent" WHERE id=${row.id} FOR UPDATE`;
+      else await tx.$executeRaw`UPDATE "ManualMediaSendIntent" SET id=id WHERE id=${row.id}`;
+      const current = await tx.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } }), c = await access(tx, input, current);
+      if (!["ACCEPTED", "COMPLETED"].includes(current.status)) deny("MEDIA_SEND_UNCERTAIN");
+      if (current.status === "ACCEPTED") {
+        const snapshot = JSON.parse(current.snapshot) as Snapshot, reply = snapshot.reply;
+        if (reply?.fields.replyToMessageId && !await tx.message.findFirst({ where: { id: reply.fields.replyToMessageId, conversationId: c.id } })) reply.fields.replyToMessageId = null;
+        const labels: Record<string, string> = { audio: "Audio", image: "Imagem", video: "Video", document: "Arquivo" };
+        const label = labels[current.mediaType!] ?? "Arquivo";
+        const body = current.caption || `[${label}: ${current.preparedFileName}]`, sentAt = current.dispatchStartedAt!;
+        const message = await tx.message.create({ data: { id: "manual-media:" + current.id, conversationId: c.id,
+          direction: "outbound", senderType: "agent", type: current.mediaType!, body, mediaId: current.mediaId,
+          mimeType: current.preparedMimeType, fileName: current.preparedFileName, providerMessageId: current.providerMessageId,
+          status: "sent", createdAt: sentAt, ...(reply?.fields ?? {}) } });
+        await createActivity(tx, { contactId: c.contactId, userId: current.actorUserId, type: "MESSAGE_SENT", title: "Mensagem enviada", detail: body });
+        if (!c.lastMessageAt || c.lastMessageAt <= sentAt) {
+          await tx.conversation.updateMany({ where: { id: c.id, status: "PENDING" }, data: { status: "OPEN" } });
+          await tx.conversation.update({ where: { id: c.id }, data: { ...(c.agentId || c.updatedAt > sentAt ? {} : { agent: { connect: { id: current.actorUserId } } }),
+            lastMessageAt: sentAt, lastMessagePreview: body, contact: { update: { lastMessage: body } } } });
+        }
+        await tx.manualMediaSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });
+      }
+      return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationInclude });
+    });
+    return { conversation: mapConversation(result), delivery: { ...deliveryState(row), state: "COMPLETED", canRetry: false, canRetryUpload: false } };
+  }
+  async function upload(row: ManualMediaSendIntent, input: ManualMediaInput) {
+    if (row.status === "UPLOADED" && row.uploadedAt && Date.now() - row.uploadedAt.getTime() < MEDIA_UPLOAD_REUSE_MS) return row;
+    const retrying = input.retryUpload && row.status === "UPLOADING" && row.uploadLeaseUntil && row.uploadLeaseUntil.getTime() <= Date.now();
+    if (row.status !== "PREPARED" && row.status !== "UPLOADED" && !retrying) throw new ManualMediaDeliveryError("MEDIA_UPLOAD_PENDING", 409, deliveryState(row));
+    const token = randomUUID();
+    const claimed = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: row.status,
+      ...(retrying ? { uploadToken: row.uploadToken, uploadLeaseUntil: { lte: new Date() } } : {}) },
+      data: { status: "UPLOADING", uploadToken: token, uploadLeaseUntil: new Date(Date.now() + MEDIA_UPLOAD_LEASE_MS), uploadAttempts: { increment: 1 } } });
+    if (!claimed.count) throw new ManualMediaDeliveryError("MEDIA_UPLOAD_PENDING", 409,
+      deliveryState(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } })));
+    let uploading = false;
+    try {
+      const prepared = await transport.prepare({ ...input.file!, recordedAudio: !!input.file!.recordedAudio });
+      if (!allowedMediaTypes.has(prepared.mimeType) || !prepared.bytes.length || prepared.bytes.length > maxMediaSize) deny("INVALID_MEDIA", 400);
+      const channel = await db.channel.findFirstOrThrow({ where: { id: row.channelId, companyId: row.companyId, provider: "meta", type: "whatsapp" } });
+      const accessToken = resolveChannelAccessToken(channel.accessToken, { channelId: channel.id });
+      if (!channel.phoneNumberId || !accessToken || channelDigest(channel) !== row.channelDigest) deny("MEDIA_BINDING_CHANGED");
+      uploading = true;
+      const uploaded = await transport.upload({ phoneNumberId: channel.phoneNumberId, accessToken,
+        ...prepared, signal: AbortSignal.timeout(30_000) });
+      if (!uploaded.id) throw Error("UPLOAD_NOT_CONFIRMED");
+      const saved = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: "UPLOADING", uploadToken: token }, data: {
+        status: "UPLOADED", mediaId: uploaded.id, uploadedAt: new Date(), preparedFileName: prepared.fileName,
+        preparedMimeType: prepared.mimeType, mediaType: resolveMetaMediaType(prepared.mimeType), uploadLeaseUntil: null, lastErrorCode: null } });
+      if (!saved.count) deny("MEDIA_UPLOAD_PENDING");
+      return await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
+    } catch {
+      // Upload cannot deliver a message. An explicit retry may leave an orphan upload, never duplicate a send.
+      const reset = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: "UPLOADING", uploadToken: token },
+        data: { status: "PREPARED", uploadLeaseUntil: null, lastErrorCode: uploading ? "UPLOAD_RESULT_UNKNOWN" : "PREPARATION_FAILED" } }).catch(() => null);
+      throw new ManualMediaDeliveryError(uploading ? "MEDIA_UPLOAD_UNCONFIRMED" : "MEDIA_PREPARATION_FAILED", 503,
+        { ...deliveryState(row), state: reset?.count ? "PREPARED" : "UPLOADING", canRetry: !!reset?.count, canRetryUpload: false });
+    }
+  }
+  return { async send(input: ManualMediaInput) {
+    if (!validSendIntentId(input.intentId)) deny("MEDIA_INTENT_REQUIRED", 400);
+    if (typeof input.conversationId !== "string" || input.caption !== undefined && typeof input.caption !== "string") deny("INVALID_REQUEST", 400);
+    input = { ...input, intentId: input.intentId.toLowerCase(), caption: input.caption?.trim() ?? "" };
+    if (!input.reconcileOnly && (!input.file || !Buffer.isBuffer(input.file.bytes) || !input.file.bytes.length || input.file.bytes.length > maxMediaSize ||
+      !allowedMediaTypes.has(normalizeMimeType(input.file.mimeType)) || input.file.fileName.length > 512 || input.file.mimeType.length > 128)) deny("INVALID_MEDIA", 400);
+    if (input.caption!.length > 65536 || input.replyToMessageId !== undefined && typeof input.replyToMessageId !== "string") deny("INVALID_REQUEST", 400);
+    let row = await prepare(input);
+    if (["DISPATCHING", "UNKNOWN"].includes(row.status)) {
+      const native = await nativeReceipt(row);
+      if (native?.status === "SENT" && native.origin === "HUMAN" && native.actorUserId === row.actorUserId && native.conversationId === row.conversationId && native.providerMessageId) {
+        await acknowledge(row, native.providerMessageId); row = await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
+      }
+    }
+    if (["ACCEPTED", "COMPLETED"].includes(row.status)) {
+      try { return await complete(row, input); }
+      catch (error) { if (error instanceof ManualMediaDeliveryError) throw error; throw new ManualMediaDeliveryError("MEDIA_ACCEPTED_PENDING", 503, deliveryState(row)); }
+    }
+    if (input.reconcileOnly) throw new ManualMediaDeliveryError("MEDIA_NOT_COMPLETED", 409, deliveryState(row));
+    if (["DISPATCHING", "UNKNOWN"].includes(row.status)) throw new ManualMediaDeliveryError("MEDIA_SEND_UNCERTAIN", 409, deliveryState(row));
+    row = await upload(row, input);
+    const token = randomUUID();
+    const claimed = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: "UPLOADED" }, data: {
+      status: "DISPATCHING", dispatchToken: token, dispatchStartedAt: new Date(), attempts: { increment: 1 } } });
+    if (!claimed.count) throw new ManualMediaDeliveryError("MEDIA_SEND_UNCERTAIN", 409,
+      { ...deliveryState(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } })), canRetry: false });
+    row = await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
+    let invoked = false, accepted: string | null = null;
+    try {
+      await withCltHumanSend(db, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId }, row.actorUserId, async () => {
+        // Never use the retrying storage.transaction helper around transport initiation.
+        const dispatched = await db.$transaction(async tx => {
+          if (database.provider === "postgresql") {
+            await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true),set_config('statement_timeout','2000ms',true)`;
+            await tx.$queryRaw`SELECT c.id FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId" WHERE c.id=${row.conversationId} AND p."companyId"=${row.companyId} FOR UPDATE OF c`;
+            await tx.$queryRaw`SELECT id FROM "User" WHERE id=${row.actorUserId} AND "companyId"=${row.companyId} FOR SHARE`;
+            await tx.$queryRaw`SELECT id FROM "Contact" WHERE id=${row.contactId} AND "companyId"=${row.companyId} FOR SHARE`;
+            await tx.$queryRaw`SELECT id FROM "Channel" WHERE id=${row.channelId} AND "companyId"=${row.companyId} FOR SHARE`;
+          } else await tx.$executeRaw`UPDATE "Conversation" SET id=id WHERE id=${row.conversationId}`;
+          const c = await access(tx, input, row), snapshot = JSON.parse(row.snapshot) as Snapshot;
+          if (c.status === "RESOLVED" && snapshot.status !== "RESOLVED" || c.agentId !== snapshot.agentId || digest(normalizeContactPhone(c.contact.phone)) !== row.destinationDigest) deny("MEDIA_AUTHORIZATION_CHANGED");
+          const channel = await tx.channel.findFirstOrThrow({ where: { id: row.channelId, companyId: row.companyId, provider: "meta", type: "whatsapp" } });
+          if (channelDigest(channel) !== row.channelDigest || !channel.phoneNumberId) deny("MEDIA_BINDING_CHANGED");
+          if (!resolveConversationChannelId(c) && await tx.channel.count({ where: { companyId: row.companyId, provider: "meta", type: "whatsapp", status: { in: ["ACTIVE", "CONNECTED"] } } }) !== 1) deny("MEDIA_BINDING_CHANGED");
+          await requireCltHumanSend(tx, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId }, row.actorUserId);
+          const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
+          const native = await tx.outboundOperation.findUnique({ where: { companyId_channelId_logicalKey: { companyId: row.companyId, channelId: row.channelId, logicalKey: nativeKey(row) } } });
+          if (authority?.state === "CHATBOT" || native && (native.status !== "DISPATCHING" || native.authorityGeneration !== authority?.generation || authority?.state !== "HUMAN" || authority.ownerUserId !== row.actorUserId) ||
+            !native && (snapshot.authority?.id !== authority?.id || snapshot.authority?.generation !== authority?.generation.toString())) deny("MEDIA_AUTHORIZATION_CHANGED");
+          const accessToken = resolveChannelAccessToken(channel.accessToken, { channelId: channel.id });
+          if (!accessToken) deny("MEDIA_BINDING_CHANGED");
+          if (input.signal?.aborted || input.authorize && !await input.authorize(tx)) deny("FORBIDDEN", 403);
+          invoked = true;
+          const pending = transport.send({ phoneNumberId: channel.phoneNumberId, accessToken, to: normalizeContactPhone(c.contact.phone),
+            mediaId: row.mediaId!, mediaType: row.mediaType as MetaMediaType, fileName: row.preparedFileName!, caption: row.caption,
+            contextMessageId: snapshot.reply?.contextMessageId,
+            signal: input.signal ? AbortSignal.any([input.signal, AbortSignal.timeout(MEDIA_DISPATCH_TIMEOUT_MS)]) : AbortSignal.timeout(MEDIA_DISPATCH_TIMEOUT_MS)
+          }).then(async response => {
+            const receipt = readMetaMessageId(response);
+            if (receipt) { accepted = receipt; await acknowledge(row, receipt).catch(() => {}); }
+            return response;
+          });
+          void pending.catch(() => {});
+          return { pending };
+        }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 2000, timeout: 5000 });
+        const response = await dispatched.pending; accepted = readMetaMessageId(response);
+        if (accepted) await acknowledge(row, accepted).catch(() => {});
+        return response;
+      }, { logicalKey: nativeKey(row), beforeAuthority: async tx => {
+        // Fence stale media before the existing helper may adopt/resume native human authority.
+        const c = await access(tx, input, row), snapshot = JSON.parse(row.snapshot) as Snapshot;
+        const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
+        if (c.status === "RESOLVED" && snapshot.status !== "RESOLVED" || c.agentId !== snapshot.agentId ||
+          snapshot.authority?.id !== authority?.id || snapshot.authority?.generation !== authority?.generation.toString()) deny("MEDIA_AUTHORIZATION_CHANGED");
+      } });
+      if (!accepted) throw Error("PROVIDER_RESULT_UNKNOWN");
+      await acknowledge(row, accepted);
+      return await complete(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } }), input);
+    } catch (error) {
+      if (accepted) {
+        try { await acknowledge(row, accepted); return await complete({ ...row, status: "ACCEPTED", providerMessageId: accepted }, input); } catch { /* Never replay the transport. */ }
+        throw new ManualMediaDeliveryError("MEDIA_ACCEPTED_PENDING", 503, { ...deliveryState(row), state: "ACCEPTED", canRetry: false });
+      }
+      const reset = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: "DISPATCHING", dispatchToken: token }, data: {
+        status: invoked ? "UNKNOWN" : "UPLOADED", lastErrorCode: invoked ? "PROVIDER_RESULT_UNKNOWN" : "PRE_DISPATCH_FAILURE" } }).catch(() => null);
+      if (!invoked && error instanceof ManualMediaDeliveryError && reset?.count) throw new ManualMediaDeliveryError(error.code, error.status, { ...deliveryState(row), state: "UPLOADED", canRetry: true });
+      throw new ManualMediaDeliveryError(invoked ? "MEDIA_SEND_UNCERTAIN" : "MEDIA_NOT_DISPATCHED", invoked ? 409 : 503,
+        { ...deliveryState(row), state: invoked ? "UNKNOWN" : reset?.count ? "UPLOADED" : "DISPATCHING", canRetry: !invoked && !!reset?.count });
+    }
+  } };
+}

@@ -35,10 +35,10 @@ test("unknown, missing, empty or contradictory browser types fail instead of pre
 test("composer marks only its recorded preview; authenticated route forwards no external scope", () => {
   const page = readFileSync("src/app/page.tsx", "utf8");
   assert.ok(page.includes("sendMediaPreview(audioPreview, undefined, true)"));
-  assert.ok(page.includes('formData.set("recordedAudio", "true")'));
+  assert.ok(page.includes('form.set("recordedAudio", "true")'));
   assert.ok(page.includes("createRecordedAudioFile(audioChunksRef.current, recorder.mimeType"));
   const route = readFileSync("src/app/api/conversations/[id]/messages/media/route.ts", "utf8");
-  assert.ok(route.includes('recordedAudio: formData.get("recordedAudio") === "true"'));
+  assert.ok(route.includes('recordedAudio: form.get("recordedAudio") === "true"'));
   assert.ok(route.includes("companyId: session.companyId"));
   assert.ok(route.indexOf("await resolveConversationAccess") < route.indexOf("request.formData()"));
 });
