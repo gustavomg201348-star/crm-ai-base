@@ -30,7 +30,7 @@ export function ConversationStatusTabs({
   onFiltersChange
 }: ConversationStatusTabsProps) {
   return (
-    <div className="mt-3 flex gap-1 overflow-x-auto rounded-2xl bg-white p-1 text-[11px] shadow-sm ring-1 ring-line/80">
+    <div className="mt-3 flex flex-wrap gap-1 rounded-2xl bg-white p-1 text-[11px] shadow-sm ring-1 ring-line/80">
       {statusFilterItems.map(({ value, label }) => {
         const count = statusCounts[value] ?? 0;
         const active = filters.status === value;

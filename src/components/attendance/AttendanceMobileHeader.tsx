@@ -48,7 +48,7 @@ export function AttendanceMobileHeader({
           {statusLabel}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block w-fit max-w-full truncate rounded-full border border-blue-100 bg-blue-50/70 px-2 py-0.5 text-[11px] font-semibold text-blue-700 shadow-sm" title={channelLabel ?? undefined}>
+          <span className="block w-fit max-w-full break-words rounded-xl border border-blue-100 bg-blue-50/70 px-2 py-0.5 text-[11px] font-semibold text-blue-700 shadow-sm" title={channelLabel ?? undefined}>
             {channelLabel}
           </span>
         </span>

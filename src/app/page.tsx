@@ -7863,8 +7863,8 @@ function Atendimento({
             ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_64px]"
             : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_64px]"
           : leftSidebarCollapsed
-            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_clamp(15rem,16.67vw,20rem)]"
-            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_clamp(15rem,16.67vw,20rem)]"
+            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_clamp(17rem,16.67vw,20rem)]"
+            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_clamp(17rem,16.67vw,20rem)]"
       )}
     >
       {transferOpen && selectedConversation && (
@@ -8619,7 +8619,7 @@ function Atendimento({
             <textarea
               ref={inputRef}
               aria-label="Mensagem"
-              className="max-h-32 min-h-10 w-full resize-none overflow-y-auto bg-transparent text-sm font-medium leading-5 text-slate-800 outline-none placeholder:text-slate-500 disabled:text-slate-400 disabled:placeholder:text-slate-400"
+              className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm font-medium leading-5 text-slate-800 outline-none placeholder:text-slate-500 disabled:text-slate-400 disabled:placeholder:text-slate-400"
               disabled={!selectedConversation}
               placeholder="Digite uma mensagem..."
               rows={1}
@@ -8630,7 +8630,7 @@ function Atendimento({
             <button
               type="submit"
               aria-label={sendingMessage ? "Enviando mensagem" : "Enviar mensagem"}
-              className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white shadow-[0_8px_18px_rgba(37,99,235,0.25)] transition hover:bg-blue-700 active:scale-95 disabled:bg-slate-300 disabled:opacity-70 disabled:shadow-none"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white shadow-[0_8px_18px_rgba(37,99,235,0.25)] transition hover:bg-blue-700 active:scale-95 disabled:bg-slate-300 disabled:opacity-70 disabled:shadow-none"
               disabled={!selectedConversation || !message.trim() || sendingMessage}
             >
               {sendingMessage ? (
