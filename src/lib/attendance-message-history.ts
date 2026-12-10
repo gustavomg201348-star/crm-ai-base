@@ -1,3 +1,5 @@
+import { attendanceHistoryTimeoutMs, withAttendanceDeadline, type AttendanceTimer } from "./attendance-request-deadline";
+
 const limit = 50;
 const pagesPerSync = 5;
 
@@ -42,7 +44,7 @@ export class AttendanceMessageHistory<T extends Message> {
   private refreshOffset = 0;
   private pending: Promise<void> | null = null;
 
-  constructor(private readonly fetchPage: Transport<T>) {}
+  constructor(private readonly fetchPage: Transport<T>, private readonly defer?: AttendanceTimer) {}
 
   snapshot = () => this.state;
   subscribe = (listener: () => void) => {
@@ -65,7 +67,8 @@ export class AttendanceMessageHistory<T extends Message> {
   }
 
   private async read(scope: NonNullable<AttendanceMessageHistory<T>["scope"]>, params: URLSearchParams, mode: Mode) {
-    const result = await this.fetchPage(scope.id, params, scope.controller.signal);
+    const result = await withAttendanceDeadline(signal => this.fetchPage(scope.id, params, signal),
+      scope.controller.signal, attendanceHistoryTimeoutMs, this.defer);
     if (scope !== this.scope) throw new Error("STALE_ATTENDANCE_HISTORY");
     if (result.version !== "message-history.v1" || result.conversationId !== scope.id || result.mode !== mode ||
         !Array.isArray(result.messages) || !result.page) throw new Error("INVALID_ATTENDANCE_HISTORY");

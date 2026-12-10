@@ -5,6 +5,7 @@ import {
   KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -17,6 +18,8 @@ import { useAttendanceTimelineScroll } from "@/components/attendance/useAttendan
 import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
 import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
+import { AttendanceInteractionScope, confirmsTextIntent, hasRecordedTextIntent, readScopedAttendanceResponse } from "@/lib/attendance-interaction-scope";
+import { attendanceMetadataTimeoutMs, withAttendanceDeadline } from "@/lib/attendance-request-deadline";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
 import {
@@ -318,6 +321,7 @@ type ConversationRow = {
   lastMessage: {
     id: string;
     direction: string;
+    manualTextIntentId?: string;
     body: string;
     createdAt: string;
     type?: string;
@@ -352,6 +356,7 @@ type ConversationRow = {
     templateVariables?: string | null;
     status?: string;
     providerMessageId?: string | null;
+    manualTextIntentId?: string;
     replyTo?: {
       id: string | null;
       providerMessageId: string | null;
@@ -1641,12 +1646,18 @@ export default function Home() {
   const { playNewMessageSound } = useNewMessageSound();
   const [active, setActive] = useState<Section>("dashboard");
   const [collapsedNavigationGroups, setCollapsedNavigationGroups] = useState<Record<string, boolean>>({});
-  const [session, setSession] = useState<Session | null>(null);
+  const [{ session, epoch }, setSessionState] = useState<{ session: Session | null; epoch: number }>({ session: null, epoch: 0 });
+  const [attendanceScope] = useState(() => new AttendanceInteractionScope());
+  const logoutRequestRef = useRef<Promise<Response> | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
-  const textIntents = useMemo(() => new ManualTextIntentController(
-    `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`, () => window.sessionStorage
-  ), [session?.company.id, session?.user.id]);
-  const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ conversationId: string; message: string } | null>(null);
+  const [intentControllers] = useState(() => new Map<string, ManualTextIntentController>());
+  const textIntents = useMemo(() => {
+    const namespace = `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`;
+    const controller = intentControllers.get(namespace) ?? new ManualTextIntentController(namespace, () => window.sessionStorage);
+    intentControllers.set(namespace, controller);
+    return controller;
+  }, [intentControllers, session?.company.id, session?.user.id]);
+  const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string } | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [kanbanStages, setKanbanStages] = useState<KanbanStage[]>([]);
   const [conversationList, setConversationList] = useState<ConversationRow[]>([]);
@@ -1681,7 +1692,7 @@ export default function Home() {
   const [multicredClientSearch, setMulticredClientSearch] = useState("");
   const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboardData);
   const conversationScopeRef = useRef("");
-  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}` : "";
+  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}:${epoch}` : "";
   const attendanceUserKey = conversationScopeRef.current;
   const [selection, setSelection] = useState<{ scope: string; conversation: ConversationRow | null }>({ scope: "", conversation: null });
   const setSelectedConversation = useCallback((update: React.SetStateAction<ConversationRow | null>) => {
@@ -1693,14 +1704,15 @@ export default function Home() {
   const historyId = session && active === "atendimento" ? selectedDetail?.id ?? null : null;
   const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null]) : "";
   const { loader: messageHistory, snapshot: history } = useAttendanceMessageHistory<ConversationMessageRow>(historyKey, historyId);
-  const [optimisticMessages, setOptimisticMessages] = useState<Record<string, ConversationMessageRow>>({});
-  const optimisticMessage = optimisticMessages[historyKey];
+  const [optimisticMessage, setOptimisticMessage] = useState<{ signal: AbortSignal; key: string; message: ConversationMessageRow } | null>(null);
   const selectedConversation = useMemo(() => {
     if (!selectedDetail) return null;
     const timeline = history?.messages ?? selectedDetail.messages;
-    const messages = optimisticMessage && !history?.denied ? [...timeline, optimisticMessage] : timeline;
+    const optimistic = optimisticMessage?.key === historyKey && !optimisticMessage.signal.aborted ? optimisticMessage.message : null;
+    const messages = optimistic && !history?.denied && !hasRecordedTextIntent(timeline, optimistic.manualTextIntentId) ?
+      [...timeline, optimistic] : timeline;
     return { ...selectedDetail, messages, lastMessage: messages.at(-1) ?? null };
-  }, [selectedDetail, history?.messages, history?.denied, optimisticMessage]);
+  }, [selectedDetail, history?.messages, history?.denied, historyKey, optimisticMessage]);
   const [highlightedConversationId, setHighlightedConversationId] =
     useState<string | null>(null);
   const [cltDraft, setCltDraft] = useState<CltSimulationDraft | null>(null);
@@ -1712,7 +1724,7 @@ export default function Home() {
     return response.json();
   }));
   const conversationRequestIdRef = useRef(0);
-  const notificationOpenRequestRef = useRef(0);
+  const notificationOpenRequestRef = useRef<AbortController | null>(null);
   const conversationHighlightTimeoutRef = useRef<number | null>(null);
   const conversationSearchSettlingRef = useRef(false);
   const knownNotificationIdsRef = useRef<Set<string>>(new Set());
@@ -1893,13 +1905,60 @@ export default function Home() {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [retirementLoading, setRetirementLoading] = useState(false);
   const [appError, setAppError] = useState("");
+  const setSession = useCallback((next: Session | null) => {
+    attendanceScope.resetSession();
+    notificationOpenRequestRef.current?.abort();
+    conversationScopeRef.current = "";
+    setSessionState(current => ({ session: next, epoch: current.epoch + 1 }));
+    setSelection({ scope: "", conversation: null });
+    setConversationList([]);
+    setNotifications([]);
+    Object.values(aiRequestControllersRef.current).forEach(controller => controller?.abort());
+    dispatchAiReplyState({ type: "reset" });
+    autoDraftPresentedRef.current = {};
+    setUnreadNotifications(0);
+    setNotificationsOpen(false);
+    setNewConversationOpen(false);
+    setNewConversationSaving(false);
+    setNewConversationForm({ search: "", contactId: "", name: "", phone: "", cpf: "", channelId: "" });
+    attendantsReadGeneration.current++;
+    knownNotificationIdsRef.current.clear();
+    notificationsLoadedRef.current = false;
+    setTextDeliveryNotice(null);
+    setOptimisticMessage(null);
+    setAppError("");
+  }, [attendanceScope]);
+
+  useLayoutEffect(() => {
+    attendanceScope.select(historyKey, historyId);
+    setTextDeliveryNotice(null);
+    setOptimisticMessage(null);
+    setNewConversationSaving(false);
+  }, [attendanceScope, historyKey, historyId, epoch]);
+
   useEffect(() => {
-    if (active !== "atendimento" || !selectedConversation?.id) return;
+    if (!historyId || history?.denied) return;
+    const signal = attendanceScope.conversationSignal(historyId);
+    if (signal.aborted) return;
     try {
-      if (textIntents.peek(selectedConversation.id)) setTextDeliveryNotice({ conversationId: selectedConversation.id,
+      const intentId = textIntents.peek(historyId);
+      if (intentId) setTextDeliveryNotice({ signal, intentId,
         message: "Há uma intenção anterior pendente nesta conversa. Verifique o resultado antes de repetir o envio." });
     } catch { setAppError("Não foi possível consultar a intenção de envio desta sessão."); }
-  }, [active, selectedConversation?.id, textIntents]);
+  }, [attendanceScope, historyId, historyKey, history?.denied, textIntents]);
+
+  useEffect(() => {
+    if (!historyId || !history?.messages.length || attendanceScope.conversationSignal(historyId).aborted) return;
+    try {
+      const intentId = textIntents.peek(historyId);
+      if (!intentId || !hasRecordedTextIntent(history.messages, intentId)) return;
+      textIntents.complete(historyId);
+      setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+      setOptimisticMessage(current => current?.message.manualTextIntentId === intentId ? null : current);
+    } catch {
+      // The authoritative row remains visible even if local storage is unavailable.
+    }
+  }, [attendanceScope, history?.messages, historyId, textIntents]);
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -1911,7 +1970,7 @@ export default function Home() {
       detailRequestRef.current?.abort();
       detailRequestRef.current = null;
     };
-  }, [selectedConversation?.id, active, attendanceUserKey]);
+  }, [selectedConversation?.id, active, attendanceUserKey, historyKey]);
 
   useEffect(() => {
     const suspend = () => autoDraftControllerRef.current?.suspend();
@@ -2025,23 +2084,16 @@ export default function Home() {
 
   async function loadSession() {
     setSessionLoading(true);
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 10000);
-
+    const scope = attendanceScope.sessionSignal();
     try {
-      const response = await fetch("/api/auth/session", {
-        signal: controller.signal
-      });
-
-      if (response.ok) {
-        setSession((await response.json()) as Session);
-      } else {
-        setSession(null);
-      }
+      const next = await withAttendanceDeadline(async signal => {
+        const response = await fetch("/api/auth/session", { signal });
+        return response.ok ? (await response.json()) as Session : null;
+      }, scope, attendanceMetadataTimeoutMs);
+      if (!scope.aborted) setSession(next);
     } catch {
-      setSession(null);
+      if (!scope.aborted) setSession(null);
     } finally {
-      window.clearTimeout(timeout);
       setSessionLoading(false);
     }
   }
@@ -2319,9 +2371,11 @@ export default function Home() {
     }, 700);
   }, []);
 
-  const mergeConversation = useCallback((conversation: ConversationRow, origin = "merge") => {
+  const mergeConversation = useCallback((conversation: ConversationRow, origin = "merge",
+    signal = attendanceScope.sessionSignal()) => {
+    if (signal.aborted) return;
     setSelectedConversation((current) =>
-      current?.id === conversation.id
+      !signal.aborted && current?.id === conversation.id
         ? (() => {
             const stableConversation = withStableConversationContactName({
               previous: current,
@@ -2338,6 +2392,7 @@ export default function Home() {
         : current
     );
     setConversationList((current) => {
+      if (signal.aborted) return current;
       const filters = conversationFiltersRef.current;
       const { currentUserId, canManageOperation } = conversationAccessRef.current;
       const alreadyInList = current.some((item) => item.id === conversation.id);
@@ -2368,7 +2423,7 @@ export default function Home() {
 
       return mergeConversationListItem({ current, conversation: { ...conversation, messages: [] }, origin });
     });
-  }, [flashConversationHighlight, setSelectedConversation]);
+  }, [attendanceScope, flashConversationHighlight, setSelectedConversation]);
 
   const refreshConversation = useCallback(
     async (conversationId?: string | null) => {
@@ -2377,20 +2432,29 @@ export default function Home() {
       const controller = new AbortController();
       detailRequestRef.current = controller;
       const ticket = detailedSnapshotAcceptanceRef.current.begin(id, selectedDetailEpochRef.current);
-      const scope = conversationScopeRef.current;
+      const signal = attendanceScope.conversationSignal(id);
+      if (signal.aborted) {
+        detailRequestRef.current = null;
+        return null;
+      }
+      const abort = () => controller.abort();
+      signal.addEventListener("abort", abort, { once: true });
       try {
-        const response = await fetch(`/api/conversations/${encodeURIComponent(id)}?history=none`, {
-          cache: "no-store", signal: controller.signal
-        });
-        if (scope !== conversationScopeRef.current) return null;
+        const { response, data } = await withAttendanceDeadline(async deadline => {
+          const response = await fetch(`/api/conversations/${encodeURIComponent(id)}?history=none`, {
+            cache: "no-store", signal: deadline
+          });
+          const data = response.ok ? (await response.json()) as { conversation: ConversationRow } : null;
+          return { response, data };
+        }, controller.signal, attendanceMetadataTimeoutMs);
+        if (signal.aborted) return null;
         if (!response.ok) {
           if ([401, 403, 404].includes(response.status) && detailedSnapshotAcceptanceRef.current.accept(ticket,
             selectedConversationRef.current, selectedDetailEpochRef.current)) setSelectedConversation(null);
           return null;
         }
 
-        const data = (await response.json()) as { conversation: ConversationRow };
-        if (scope !== conversationScopeRef.current || data.conversation.id !== id || !detailedSnapshotAcceptanceRef.current.accept(ticket,
+        if (!data || data.conversation.id !== id || !detailedSnapshotAcceptanceRef.current.accept(ticket,
           selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
         mergeConversation(data.conversation, "refresh");
         setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
@@ -2398,10 +2462,11 @@ export default function Home() {
       } catch {
         return null;
       } finally {
+        signal.removeEventListener("abort", abort);
         if (detailRequestRef.current === controller) detailRequestRef.current = null;
       }
     },
-    [mergeConversation, setSelectedConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation]
   );
 
   const signalAttendanceUpdate = useAttendanceReconciliation(historyKey, async () => {
@@ -2420,39 +2485,37 @@ export default function Home() {
 
   const markConversationRead = useCallback(
     async (conversationId: string) => {
-      const scope = conversationScopeRef.current;
-      const response = await fetch(`/api/conversations/${conversationId}/read`, {
-        method: "POST",
-        headers: { "X-Qevora-Read-Ack": "compact-v1" }
-      });
-
-      if (!response.ok) return null;
-
-      const data = (await response.json()) as { readAck?: ConversationReadAck; conversation?: ConversationRow };
-      if (scope !== conversationScopeRef.current) return null;
+      const signal = attendanceScope.conversationSignal(conversationId);
+      const result = await readScopedAttendanceResponse<{ readAck?: ConversationReadAck; conversation?: ConversationRow }>(
+        signal, () => fetch(`/api/conversations/${conversationId}/read`, {
+          method: "POST", headers: { "X-Qevora-Read-Ack": "compact-v1" }
+        })
+      );
+      if (!result?.response.ok || !result.data || signal.aborted) return null;
+      const { data } = result;
       if (data.readAck) {
         const ack = data.readAck;
-        setSelectedConversation(current => current ? applyConversationReadAck(current, ack) : current);
-        setConversationList(current => current.map(item => applyConversationReadAck(item, ack)));
+        setSelectedConversation(current => current && !signal.aborted ? applyConversationReadAck(current, ack) : current);
+        setConversationList(current => signal.aborted ? current : current.map(item => applyConversationReadAck(item, ack)));
       } else if (data.conversation) mergeConversation(data.conversation, "click-read");
       return data.conversation ?? null;
     },
-    [mergeConversation, setSelectedConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation]
   );
 
   const markNotificationsRead = useCallback(
     async (payload: { id?: string; conversationId?: string; all?: boolean }) => {
-      const response = await fetch("/api/notifications", {
+      const signal = attendanceScope.sessionSignal();
+      const result = await readScopedAttendanceResponse<{ unreadCount: number }>(signal, () => fetch("/api/notifications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        const data = (await response.json()) as { unreadCount: number };
-        setUnreadNotifications(data.unreadCount);
+      }));
+      if (result?.response.ok && result.data && !signal.aborted) {
+        const { data } = result;
+        setUnreadNotifications(current => signal.aborted ? current : data.unreadCount);
         setNotifications((current) =>
-          current.map((notification) => {
+          signal.aborted ? current : current.map((notification) => {
             const shouldMark =
               payload.all ||
               notification.id === payload.id ||
@@ -2465,35 +2528,42 @@ export default function Home() {
         );
       }
     },
-    []
+    [attendanceScope]
   );
 
   const openConversationById = useCallback(
     async (conversationId: string) => {
-      const request = ++notificationOpenRequestRef.current;
-      const scope = conversationScopeRef.current;
+      notificationOpenRequestRef.current?.abort();
+      const request = new AbortController();
+      notificationOpenRequestRef.current = request;
+      const scope = attendanceScope.sessionSignal();
+      const view = attendanceScope.viewSignal();
+      const cancel = () => request.abort();
+      view.addEventListener("abort", cancel, { once: true });
       try {
-        const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}?history=none`, { cache: "no-store" });
-        if (!response.ok) return;
-        const data = (await response.json()) as { conversation: ConversationRow };
-        if (request !== notificationOpenRequestRef.current || scope !== conversationScopeRef.current ||
-          data.conversation.id !== conversationId) return;
+        const data = await withAttendanceDeadline(async signal => {
+          const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}?history=none`, { cache: "no-store", signal });
+          return response.ok ? (await response.json()) as { conversation: ConversationRow } : null;
+        }, request.signal, attendanceMetadataTimeoutMs);
+        if (request.signal.aborted || scope.aborted || data?.conversation.id !== conversationId) return;
         setActive("atendimento");
         mergeConversation(data.conversation, "open-notification");
         setSelectedConversation(current => preserveConversationTimeline(current, data.conversation));
       } catch {
-        if (request === notificationOpenRequestRef.current && scope === conversationScopeRef.current) {
-          setAppError("Não foi possível abrir a conversa.");
-        }
+        if (!request.signal.aborted && !scope.aborted) setAppError("Não foi possível abrir a conversa.");
+      } finally {
+        view.removeEventListener("abort", cancel);
+        if (notificationOpenRequestRef.current === request) notificationOpenRequestRef.current = null;
       }
     },
-    [mergeConversation, setSelectedConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation]
   );
 
   const showDesktopNotification = useCallback((notification: NotificationRow) => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     if (window.Notification.permission !== "granted") return;
 
+    const scope = attendanceScope.sessionSignal();
     const desktop = new window.Notification(
       `Nova mensagem de ${notification.customerName || notification.phone || "cliente"}`,
       {
@@ -2503,12 +2573,14 @@ export default function Home() {
       }
     );
 
+    scope.addEventListener("abort", () => desktop.close(), { once: true });
     desktop.onclick = () => {
+      if (scope.aborted) return;
       window.focus();
       void openConversationById(notification.conversationId);
       desktop.close();
     };
-  }, [openConversationById]);
+  }, [attendanceScope, openConversationById]);
 
   const playInboundNotificationSound = useCallback(
     (notification: NotificationRow) => {
@@ -2553,6 +2625,7 @@ export default function Home() {
 
   const loadNotifications = useCallback(
     async (options: { silent?: boolean } = {}) => {
+      const scope = attendanceScope.sessionSignal();
       const response = await fetch("/api/notifications?limit=20");
 
       if (!response.ok) return;
@@ -2561,11 +2634,12 @@ export default function Home() {
         notifications: NotificationRow[];
         unreadCount: number;
       };
+      if (scope.aborted) return;
       const previousIds = knownNotificationIdsRef.current;
       const activeConversationId = selectedConversationRef.current;
 
-      setNotifications(data.notifications);
-      setUnreadNotifications(data.unreadCount);
+      setNotifications(current => scope.aborted ? current : data.notifications);
+      setUnreadNotifications(current => scope.aborted ? current : data.unreadCount);
 
       const unreadNewNotifications = data.notifications.filter(
         (notification) => !notification.readAt && !previousIds.has(notification.id)
@@ -2594,6 +2668,7 @@ export default function Home() {
       }
     },
     [
+      attendanceScope,
       markConversationRead,
       markNotificationsRead,
       signalAttendanceUpdate,
@@ -2613,26 +2688,28 @@ export default function Home() {
   }
 
   function handleSelectConversation(conversation: ConversationRow) {
-    notificationOpenRequestRef.current++;
+    notificationOpenRequestRef.current?.abort();
     if (selectedConversationRef.current === conversation.id) return;
+    attendanceScope.select("", null);
     setSelectedConversation(current => preserveConversationTimeline(current, conversation));
   }
 
   async function handleAssignConversation(conversationId: string, userId?: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/assign`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/assign`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(userId ? { userId } : {})
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       setAppError(data?.error ?? "Nao foi possivel assumir atendimento.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "assign");
+    mergeConversation(data.conversation, "assign", signal);
     if (conversationFilters.assignedTo === "unassigned") {
       setConversationFilters((current) => ({
         ...current,
@@ -2643,37 +2720,39 @@ export default function Home() {
   }
 
   async function handleUnassignConversation(conversationId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/unassign`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/unassign`, {
       method: "PATCH"
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       setAppError(data?.error ?? "Nao foi possivel devolver atendimento.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "unassign");
+    mergeConversation(data.conversation, "unassign", signal);
     void loadAttendants();
   }
 
   async function handleTransferConversation(conversationId: string, userId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/transfer`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/transfer`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       const message = data?.error ?? "Nao foi possivel transferir atendimento.";
       setAppError(message);
       throw new Error(message);
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "transfer");
+    mergeConversation(data.conversation, "transfer", signal);
     void loadAttendants();
   }
 
@@ -2730,13 +2809,15 @@ export default function Home() {
     setNewConversationSaving(true);
     setNewConversationError("");
 
-    const response = await fetch("/api/conversations", {
+    const signal = attendanceScope.viewSignal();
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
@@ -2745,7 +2826,6 @@ export default function Home() {
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
     setActive("atendimento");
     setConversationFilters({
       search: "",
@@ -2753,9 +2833,10 @@ export default function Home() {
       tagIds: [],
       assignedTo: "default"
     });
-    mergeConversation(data.conversation, "new-conversation");
-    notificationOpenRequestRef.current++;
-    setSelectedConversation(current => preserveConversationTimeline(current, data.conversation));
+    const conversation = data.conversation;
+    mergeConversation(conversation, "new-conversation", signal);
+    notificationOpenRequestRef.current?.abort();
+    setSelectedConversation(current => preserveConversationTimeline(current, conversation));
     setNewConversationOpen(false);
     setNewConversationForm({ search: "", contactId: "", name: "", phone: "", cpf: "", channelId: "" });
     setNewConversationSaving(false);
@@ -3151,6 +3232,8 @@ export default function Home() {
   });
 
   async function handleLogin(email: string, password: string) {
+    if (logoutRequestRef.current) await logoutRequestRef.current.catch(() => null);
+    const scope = attendanceScope.sessionSignal();
     setAppError("");
 
     const response = await fetch("/api/auth/login", {
@@ -3163,17 +3246,24 @@ export default function Home() {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel entrar.");
+      if (!scope.aborted) setAppError(data?.error ?? "Nao foi possivel entrar.");
       return;
     }
 
-    setSession((await response.json()) as Session);
+    const next = (await response.json()) as Session;
+    if (!scope.aborted) setSession(next);
   }
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    if (logoutRequestRef.current) return;
     setSession(null);
     setContacts([]);
+    const logout = withAttendanceDeadline(signal => fetch("/api/auth/logout", { method: "POST", signal }),
+      attendanceScope.sessionSignal(), attendanceMetadataTimeoutMs);
+    logoutRequestRef.current = logout;
+    try { await logout; }
+    catch { /* The local session has already been invalidated. */ }
+    finally { logoutRequestRef.current = null; }
   }
 
   async function handleCreateContact(payload: {
@@ -3273,20 +3363,21 @@ export default function Home() {
     id: string,
     payload: Partial<{ name: string; cpf: string; internalNote: string | null }>
   ) {
-    const response = await fetch(`/api/contacts/${id}`, {
+    const signal = attendanceScope.viewSignal();
+    const result = await readScopedAttendanceResponse<{ contact?: ContactRow; error?: string }>(signal, () => fetch(`/api/contacts/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return null;
+    const { response, data } = result;
+    if (!response.ok || !data?.contact || data.contact.id !== id) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       throw new Error(data?.error ?? "Nao foi possivel atualizar contato.");
     }
 
-    const data = (await response.json()) as { contact: ContactRow };
     const updated = data.contact;
 
     setContacts((current) =>
@@ -3450,19 +3541,20 @@ export default function Home() {
     conversationId: string,
     status: ConversationRow["status"]
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel atualizar status da conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "status-change");
+    mergeConversation(data.conversation, "status-change", signal);
     void loadConversations(conversationFilters);
   }
 
@@ -3471,7 +3563,10 @@ export default function Home() {
     body: string,
     replyToMessageId?: string
   ) {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return false;
     return textIntents.run(conversationId, async intentId => {
+    if (signal.aborted) return false;
     const messageBody = body.trim();
     const now = new Date().toISOString();
     const conversation =
@@ -3505,6 +3600,7 @@ export default function Home() {
       },
       lastMessage: {
         id: `optimistic-${intentId}`,
+        manualTextIntentId: intentId,
         direction: "outbound",
         body: messageBody,
         createdAt: now,
@@ -3514,15 +3610,16 @@ export default function Home() {
       messages: []
     };
 
-    if (historyKey) setOptimisticMessages(current => ({ ...current, [historyKey]: optimisticConversation.lastMessage! }));
+    if (historyKey) setOptimisticMessage({ signal, key: historyKey, message: optimisticConversation.lastMessage! });
     mergeConversation(optimisticConversation, "send-message-optimistic");
 
     let pendingConfirmation = false;
     try {
       const channelId = conversation ? resolveConversationChannelId(conversation) : null;
-      const response =
-        channelId && conversation?.contact.phone
-          ? await fetch(`/api/channels/${channelId}/messages`, {
+      const result = await readScopedAttendanceResponse<{
+        conversation?: ConversationRow; error?: string; code?: string; delivery?: { intentId?: unknown; state?: unknown };
+      }>(signal, () => channelId && conversation?.contact.phone
+          ? fetch(`/api/channels/${channelId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3533,7 +3630,7 @@ export default function Home() {
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
             })
-          : await fetch(`/api/conversations/${conversationId}/messages`, {
+          : fetch(`/api/conversations/${conversationId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3542,80 +3639,88 @@ export default function Home() {
                 direction: "outbound",
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
-            });
-
-      if (!response.ok) {
-        const data = (await response.json().catch(() => null)) as
-          | { error?: string; code?: string }
-          | null;
-        pendingConfirmation = ["MESSAGE_SEND_UNCERTAIN", "MESSAGE_ACCEPTED_PENDING"].includes(data?.code ?? "") ||
-          response.status >= 500 && data?.code !== "MESSAGE_NOT_DISPATCHED";
-        const notice = data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir.";
-        setAppError(""); setTextDeliveryNotice({ conversationId, message: notice });
-        mergeConversation(conversation, "send-message-rollback");
-        await refreshConversation(conversationId);
-        if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
-        return false;
+            }));
+      if (!result || signal.aborted) return false;
+      const { response, data } = result;
+      if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+        mergeConversation(data.conversation, "send-message-response", signal);
+        if (textIntents.peek(conversationId) === intentId) textIntents.complete(conversationId);
+        setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+        setAppError("");
+        signalAttendanceUpdate();
+        return true;
       }
-
-      const data = (await response.json()) as { conversation: ConversationRow };
-      mergeConversation(data.conversation, "send-message-response");
-      if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
-      textIntents.complete(conversationId); setTextDeliveryNotice(null); setAppError("");
-      return true;
+      pendingConfirmation = response.ok || ["MESSAGE_SEND_UNCERTAIN", "MESSAGE_ACCEPTED_PENDING"].includes(data?.code ?? "") ||
+        response.status >= 500 && data?.code !== "MESSAGE_NOT_DISPATCHED";
+      if (textIntents.peek(conversationId) === intentId) {
+        setAppError("");
+        setTextDeliveryNotice({ signal, intentId, message: data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir." });
+      }
+      signalAttendanceUpdate();
+      return false;
     } catch {
+      if (signal.aborted) return false;
       pendingConfirmation = true;
-      setAppError("");
-      setTextDeliveryNotice({ conversationId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
-      mergeConversation(conversation, "send-message-rollback");
-      await refreshConversation(conversationId);
-      if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
+      if (textIntents.peek(conversationId) === intentId) {
+        setAppError("");
+        setTextDeliveryNotice({ signal, intentId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
+      }
+      signalAttendanceUpdate();
       return false;
     } finally {
-      setOptimisticMessages(current => {
-        if (current[historyKey]?.id !== `optimistic-${intentId}`) return current;
-        const next = { ...current };
-        if (pendingConfirmation) next[historyKey] = { ...current[historyKey], status: "pending-confirmation" };
-        else delete next[historyKey];
-        return next;
+      if (!signal.aborted) setOptimisticMessage(current => {
+        if (current?.signal !== signal || current.message.manualTextIntentId !== intentId) return current;
+        return pendingConfirmation ? { ...current, message: { ...current.message, status: "pending-confirmation" } } : null;
       });
     }
-    }).catch(() => { setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente."); return false; });
+    }).catch(() => {
+      if (!signal.aborted) setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente.");
+      return false;
+    });
   }
 
-  function clearPendingTextPreview() {
-    setOptimisticMessages(current => {
-      if (!current[historyKey]) return current;
-      const next = { ...current };
-      delete next[historyKey];
-      return next;
-    });
+  function clearPendingTextPreview(signal: AbortSignal, intentId?: string) {
+    setOptimisticMessage(current => current?.signal === signal &&
+      (!intentId || current.message.manualTextIntentId === intentId) ? null : current);
   }
 
   async function verifyPendingText() {
     const conversationId = selectedConversation?.id;
     if (!conversationId) return;
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return;
     try {
       if (!textIntents.peek(conversationId)) return;
       await textIntents.run(conversationId, async intentId => {
-        const response = await fetch(`/api/conversations/${conversationId}/messages`, { method: "POST",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) });
-        const data = await response.json().catch(() => null) as { conversation?: ConversationRow; error?: string } | null;
-        if (response.ok && data?.conversation) {
-          mergeConversation(data.conversation, "manual-text-reconciled"); textIntents.complete(conversationId);
-          clearPendingTextPreview();
-          if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
-          setTextDeliveryNotice(null); setAppError(""); return true;
+        const result = await readScopedAttendanceResponse<{
+          conversation?: ConversationRow; error?: string; delivery?: { intentId?: unknown; state?: unknown };
+        }>(signal, () => fetch(`/api/conversations/${conversationId}/messages`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) }));
+        if (!result || signal.aborted) return false;
+        const { response, data } = result;
+        if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+          mergeConversation(data.conversation, "manual-text-reconciled", signal);
+          if (textIntents.peek(conversationId) === intentId) textIntents.complete(conversationId);
+          clearPendingTextPreview(signal, intentId);
+          signalAttendanceUpdate();
+          setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+          setAppError("");
+          return true;
         }
-        setTextDeliveryNotice({ conversationId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." }); return false;
+        if (textIntents.peek(conversationId) === intentId) {
+          setTextDeliveryNotice({ signal, intentId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." });
+        }
+        return false;
       });
-    } catch { setAppError("Não foi possível verificar o envio. A intenção anterior foi preservada."); }
+    } catch { if (!signal.aborted) setAppError("Não foi possível verificar o envio. A intenção anterior foi preservada."); }
   }
 
   function startAnotherTextIntent() {
     const conversationId = selectedConversation?.id;
     if (!conversationId || !window.confirm("A mensagem anterior pode ter sido aceita. Uma nova intenção pode duplicá-la. Continue apenas se deseja um novo envio independente.")) return;
-    try { textIntents.abandon(conversationId); clearPendingTextPreview(); setTextDeliveryNotice(null); setAppError(""); }
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return;
+    try { textIntents.abandon(conversationId); clearPendingTextPreview(signal); setTextDeliveryNotice(null); setAppError(""); }
     catch { setAppError("Aguarde a solicitação em andamento antes de criar outra intenção."); }
   }
   async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false) {
@@ -3624,20 +3729,21 @@ export default function Home() {
     if (caption?.trim()) formData.set("caption", caption.trim());
     if (recordedAudio) formData.set("recordedAudio", "true");
 
-    const response = await fetch(`/api/conversations/${conversationId}/messages/media`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/messages/media`, {
       method: "POST",
       body: formData
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       throw new Error(data?.error ?? "Nao foi possivel enviar arquivo.");
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "send-media-response");
+    mergeConversation(data.conversation, "send-media-response", signal);
     if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
   }
 
@@ -3659,54 +3765,57 @@ export default function Home() {
     conversationId: string,
     payload: { templateName: string; language: string; variables: string[] }
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}/messages/template`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/messages/template`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       throw new Error(data?.error ?? "Nao foi possivel enviar template.");
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "send-template-response");
+    mergeConversation(data.conversation, "send-template-response", signal);
     if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
   }
 
   async function handleAddConversationTags(conversationId: string, tagIds: string[]) {
     if (!tagIds.length) return;
 
-    const response = await fetch(`/api/conversations/${conversationId}/tags`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/tags`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tagIds, mode: "append" })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel aplicar tag na conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "add-tags");
+    mergeConversation(data.conversation, "add-tags", signal);
   }
 
   async function handleRemoveConversationTag(conversationId: string, tagId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/tags/${tagId}`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/tags/${tagId}`, {
       method: "DELETE"
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel remover tag da conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "remove-tag");
+    mergeConversation(data.conversation, "remove-tag", signal);
   }
 
   async function handleAnalyzeConversation(
@@ -3714,7 +3823,9 @@ export default function Home() {
     replyToMessageId?: string,
     autoDraft?: { triggerMessageId: string; isCurrent: () => boolean }
   ) {
-    if (aiRequestControllersRef.current[conversationId] ||
+    const scope = attendanceScope.conversationSignal(conversationId);
+    const sessionScope = attendanceScope.sessionSignal();
+    if (scope.aborted || aiRequestControllersRef.current[conversationId] ||
         (autoDraft && !autoDraft.isCurrent())) return;
     let requestId = 0;
     const started = startAiReplyRequestSynchronously({
@@ -3729,6 +3840,8 @@ export default function Home() {
 
     const controller = new AbortController();
     aiRequestControllersRef.current[conversationId] = controller;
+    const cancel = () => controller.abort();
+    scope.addEventListener("abort", cancel, { once: true });
     dispatchAiReplyState({ type: "begin", conversationId, requestId });
     try {
       const response = await fetch(`/api/conversations/${conversationId}/ai`, {
@@ -3745,7 +3858,7 @@ export default function Home() {
         const data = (await response.json().catch(() => null)) as
           | { error?: string; code?: string }
           | null;
-        if (autoDraft && !autoDraft.isCurrent()) return;
+        if (scope.aborted || autoDraft && !autoDraft.isCurrent()) return;
         if (autoDraft && isExpectedAutoDraftSkip(response.status, data?.code)) return;
         dispatchAiReplyState({
           type: "error",
@@ -3757,7 +3870,7 @@ export default function Home() {
       }
 
       const data = (await response.json()) as { analysis: AiAnalysis };
-      if (autoDraft && !autoDraft.isCurrent()) return;
+      if (scope.aborted || autoDraft && !autoDraft.isCurrent()) return;
       autoDraftPresentedRef.current[conversationId] = autoDraft?.triggerMessageId;
       dispatchAiReplyState({
         type: "success",
@@ -3767,7 +3880,7 @@ export default function Home() {
       });
     } catch (error) {
       const safeError = aiReplyErrorMessage(error);
-      if (safeError && (!autoDraft || autoDraft.isCurrent())) {
+      if (!scope.aborted && safeError && (!autoDraft || autoDraft.isCurrent())) {
         dispatchAiReplyState({
           type: "error",
           conversationId,
@@ -3776,10 +3889,11 @@ export default function Home() {
         });
       }
     } finally {
+      scope.removeEventListener("abort", cancel);
       if (aiRequestControllersRef.current[conversationId] === controller) {
         delete aiRequestControllersRef.current[conversationId];
       }
-      dispatchAiReplyState({ type: "finish", conversationId, requestId });
+      if (!sessionScope.aborted) dispatchAiReplyState({ type: "finish", conversationId, requestId });
       autoDraftControllerRef.current?.notifyIdle();
     }
   }
@@ -3794,19 +3908,20 @@ export default function Home() {
     conversationId: string,
     payload: { mode?: AiMode | null; paused?: boolean }
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}/ai-mode`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch(`/api/conversations/${conversationId}/ai-mode`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel atualizar o modo da IA.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "ai-mode");
+    mergeConversation(data.conversation, "ai-mode", signal);
   }
 
   async function handleSimulateInboundMessage(payload: {
@@ -3815,13 +3930,15 @@ export default function Home() {
     phone: string;
     message: string;
   }) {
-    const response = await fetch("/api/channels/simulate", {
+    const signal = attendanceScope.viewSignal();
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch("/api/channels/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
@@ -3829,8 +3946,7 @@ export default function Home() {
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "simulate-inbound");
+    mergeConversation(data.conversation, "simulate-inbound", signal);
     setConversationFilters({ search: "", status: "OPEN", tagIds: [], assignedTo: "default" });
     await loadConversations({ search: "", status: "OPEN", tagIds: [], assignedTo: "default" });
     void loadContacts(contactFilters);
@@ -4214,16 +4330,18 @@ export default function Home() {
     if (!session) return;
 
     if (typeof window !== "undefined" && "EventSource" in window) {
+      const scope = attendanceScope.sessionSignal();
       const events = new EventSource("/api/notifications/stream");
 
       events.addEventListener("new_inbound_message", (event) => {
+        if (scope.aborted) return;
         const notification = JSON.parse((event as MessageEvent).data) as NotificationRow;
         handleIncomingNotification(notification);
       });
 
-      events.onopen = signalAttendanceUpdate;
+      events.onopen = () => { if (!scope.aborted) signalAttendanceUpdate(); };
       events.onerror = () => {
-        void loadNotifications();
+        if (!scope.aborted) void loadNotifications();
       };
 
       return () => events.close();
@@ -4234,7 +4352,7 @@ export default function Home() {
     }, 3000);
 
     return () => globalThis.clearInterval(interval);
-  }, [handleIncomingNotification, loadNotifications, session, signalAttendanceUpdate]);
+  }, [attendanceScope, handleIncomingNotification, loadNotifications, session, signalAttendanceUpdate]);
 
   useEffect(() => {
     if (!session) return;
@@ -4584,7 +4702,7 @@ export default function Home() {
               {appError}
             </div>
           )}
-          {active === "atendimento" && textDeliveryNotice && textDeliveryNotice.conversationId === selectedConversation?.id && (
+          {active === "atendimento" && historyId && !history?.denied && textDeliveryNotice && !textDeliveryNotice.signal.aborted && (
             <div role="status" className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <p>{textDeliveryNotice.message}</p>
               <div className="mt-2 flex flex-wrap gap-3">
@@ -4640,6 +4758,7 @@ export default function Home() {
                 }}
                 selectedConversation={selectedConversation}
                 messageHistory={history}
+                captureAttendanceView={() => attendanceScope.viewSignal()}
                 onLoadOlderMessages={() => void messageHistory.load("older")}
                 onRetryMessages={() => void messageHistory.load(history?.error ?? "initial")}
                 highlightedConversationId={highlightedConversationId}
@@ -6610,6 +6729,7 @@ function Atendimento({
   hasMore, loadingMore, pageError, onLoadMore, onRetryList, onCanaryStarted,
   selectedConversation,
   messageHistory,
+  captureAttendanceView,
   onLoadOlderMessages,
   onRetryMessages,
   highlightedConversationId,
@@ -6653,6 +6773,7 @@ function Atendimento({
   onCanaryStarted: (metaConversationId: string) => Promise<void>;
   selectedConversation: ConversationRow | null;
   messageHistory: { ready: boolean; hasOlder: boolean; rebuilding: boolean; denied: boolean; busy: string | null; error: string | null } | null;
+  captureAttendanceView: () => AbortSignal;
   onLoadOlderMessages: () => void;
   onRetryMessages: () => void;
   highlightedConversationId?: string | null;
@@ -6843,7 +6964,21 @@ function Atendimento({
     setTemplates([]);
     setTemplateSearch("");
     setTemplatesLoading(false);
-  }, [selectedConversation?.id]);
+    setSendingMessage(false);
+    setSendingAttachment(false);
+    setRetryingMessageId(null);
+    setAssigningConversationId(null);
+    setTransferOpen(false);
+    setTransferSaving(false);
+    setUnassignOpen(false);
+    setUnassignSaving(false);
+    setContactEditOpen(false);
+    setContactEditSaving(false);
+    setInternalNoteSaving(false);
+    setFollowUpOpen(false);
+    setFollowUpSaving(false);
+    setComposerError("");
+  }, [selectedConversation?.id, selectedConversation?.channelId]);
 
   useEffect(() => {
     setInternalNote("");
@@ -6978,6 +7113,7 @@ function Atendimento({
     event.preventDefault();
     if (sendingMessage || !selectedConversation || !message.trim()) return;
 
+    const scope = captureAttendanceView();
     const conversationId = selectedConversation.id;
     const messageToSend = message;
     const replyToSend = replyingTo;
@@ -6989,7 +7125,7 @@ function Atendimento({
         messageToSend,
         replyToSend?.id
       );
-      if (sent) {
+      if (sent && !scope.aborted) {
         setMessage((current) =>
           selectedConversationIdRef.current === conversationId
             ? current.startsWith(messageToSend)
@@ -7019,7 +7155,7 @@ function Atendimento({
         }
       }
     } finally {
-      setSendingMessage(false);
+      if (!scope.aborted) setSendingMessage(false);
     }
   }
 
@@ -7126,11 +7262,12 @@ function Atendimento({
 
     if (!originalBody) return;
 
+    const scope = captureAttendanceView();
     setRetryingMessageId(message.id);
     try {
       await onSendMessage(conversationId, originalBody);
     } finally {
-      setRetryingMessageId((current) => (current === message.id ? null : current));
+      if (!scope.aborted) setRetryingMessageId((current) => (current === message.id ? null : current));
     }
   }
 
@@ -7252,14 +7389,16 @@ function Atendimento({
     if (!selectedConversation || sendingAttachment) return;
     setSendingAttachment(true);
     setComposerError("");
+    const scope = captureAttendanceView();
     try {
       await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio);
+      if (scope.aborted) return;
       setFilePreview(null);
       setAudioPreview(null);
     } catch (error) {
-      setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
+      if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
     } finally {
-      setSendingAttachment(false);
+      if (!scope.aborted) setSendingAttachment(false);
     }
   }
 
@@ -7332,17 +7471,19 @@ function Atendimento({
     if (!selectedConversation || !selectedTemplate || sendingAttachment) return;
     setSendingAttachment(true);
     setComposerError("");
+    const scope = captureAttendanceView();
     try {
       await onSendTemplate(selectedConversation.id, {
         templateName: selectedTemplate.name,
         language: selectedTemplate.language,
         variables: values
       });
+      if (scope.aborted) return;
       closeTemplatesPanel();
     } catch (error) {
-      setComposerError(error instanceof Error ? error.message : "Falha ao enviar template.");
+      if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar template.");
     } finally {
-      setSendingAttachment(false);
+      if (!scope.aborted) setSendingAttachment(false);
     }
   }
 
@@ -7432,22 +7573,26 @@ function Atendimento({
     if (!selectedConversation) return;
     setTransferSaving(true);
     setTransferError("");
+    const scope = captureAttendanceView();
     try {
       await onTransferConversation(selectedConversation.id, userId);
+      if (scope.aborted) return;
       setTransferOpen(false);
     } catch (error) {
-      setTransferError(error instanceof Error ? error.message : "Falha ao transferir atendimento.");
+      if (!scope.aborted) setTransferError(error instanceof Error ? error.message : "Falha ao transferir atendimento.");
     } finally {
-      setTransferSaving(false);
+      if (!scope.aborted) setTransferSaving(false);
     }
   }
 
   async function submitAssign(conversationId: string, userId?: string) {
     setAssigningConversationId(conversationId);
+    const scope = captureAttendanceView();
     try {
       await onAssignConversation(conversationId, userId);
+      if (scope.aborted) return;
     } finally {
-      setAssigningConversationId(null);
+      if (!scope.aborted) setAssigningConversationId(null);
     }
   }
 
@@ -7519,11 +7664,13 @@ function Atendimento({
     setContactEditSaving(true);
     setContactEditError("");
 
+    const scope = captureAttendanceView();
     try {
       const updated = await onUpdateContact(selectedConversation.contact.id, {
         name: contactEditForm.name,
         cpf: contactEditForm.cpf
       });
+      if (scope.aborted) return;
 
       if (updated) {
         setContactEditOpen(false);
@@ -7531,11 +7678,11 @@ function Atendimento({
         setContactEditError("Nao foi possivel atualizar o contato.");
       }
     } catch (error) {
-      setContactEditError(
+      if (!scope.aborted) setContactEditError(
         error instanceof Error ? error.message : "Nao foi possivel atualizar o contato."
       );
     } finally {
-      setContactEditSaving(false);
+      if (!scope.aborted) setContactEditSaving(false);
     }
   }
 
@@ -7546,6 +7693,7 @@ function Atendimento({
     setInternalNoteStatus("");
     setInternalNoteError("");
 
+    const scope = captureAttendanceView();
     try {
       const response = await fetch(
         "/api/contacts/" + encodeURIComponent(selectedConversation.contact.id) + "/notes",
@@ -7561,6 +7709,7 @@ function Atendimento({
         | { note?: InternalNoteRow; error?: string }
         | null;
 
+      if (scope.aborted) return;
       if (!response.ok || !data?.note) {
         throw new Error(data?.error ?? "Nao foi possivel salvar a observacao.");
       }
@@ -7569,11 +7718,11 @@ function Atendimento({
       setInternalNote("");
       setInternalNoteStatus("Observacao salva.");
     } catch (error) {
-      setInternalNoteError(
+      if (!scope.aborted) setInternalNoteError(
         error instanceof Error ? error.message : "Nao foi possivel salvar a observacao."
       );
     } finally {
-      setInternalNoteSaving(false);
+      if (!scope.aborted) setInternalNoteSaving(false);
     }
   }
 
@@ -7590,6 +7739,7 @@ function Atendimento({
     setFollowUpError("");
     setFollowUpSuccess("");
 
+    const scope = captureAttendanceView();
     try {
       const response = await fetch("/api/tasks", {
         method: "POST",
@@ -7610,26 +7760,29 @@ function Atendimento({
         throw new Error(data?.error ?? "Nao foi possivel agendar o retorno.");
       }
 
+      if (scope.aborted) return;
       notifyTaskChanges();
       setFollowUpOpen(false);
       setFollowUpSuccess("Retorno agendado");
     } catch (error) {
-      setFollowUpError(
+      if (!scope.aborted) setFollowUpError(
         error instanceof Error ? error.message : "Nao foi possivel agendar o retorno."
       );
     } finally {
-      setFollowUpSaving(false);
+      if (!scope.aborted) setFollowUpSaving(false);
     }
   }
 
   async function submitUnassign() {
     if (!selectedConversation) return;
     setUnassignSaving(true);
+    const scope = captureAttendanceView();
     try {
       await onUnassignConversation(selectedConversation.id);
+      if (scope.aborted) return;
       setUnassignOpen(false);
     } finally {
-      setUnassignSaving(false);
+      if (!scope.aborted) setUnassignSaving(false);
     }
   }
 
