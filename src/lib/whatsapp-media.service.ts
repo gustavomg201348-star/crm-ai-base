@@ -35,7 +35,7 @@ export function normalizeMimeType(mimeType: string) {
   return mimeType.split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
 }
 
-async function prepareMediaForMeta({
+export async function prepareMediaForMeta({
   fileName,
   mimeType,
   bytes,

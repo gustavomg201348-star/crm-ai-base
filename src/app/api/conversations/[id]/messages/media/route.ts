@@ -1,115 +1,59 @@
-import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
 import { NextResponse, type NextRequest } from "next/server";
-import { getSessionFromRequest } from "@/lib/auth";
+import { getSessionFromRequest, sessionCookie, validateSessionToken, type SessionSecurityUser } from "@/lib/auth";
 import { resolveConversationAccess } from "@/lib/conversation-access-control";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
-import { saveFailedOutboundMessage } from "@/lib/message-delivery";
-import { safeLogError } from "@/lib/safe-logger";
 import { enforceRateLimits, rateLimitPolicies } from "@/lib/rate-limit";
-import { maxMediaSize, sendConversationMedia } from "@/lib/whatsapp-media.service";
-import { isOpenCreditConversation, openCreditChannelRef, OpenCreditTransportBlockedError } from "@/lib/conversation-channel.service";
+import { maxMediaSize } from "@/lib/whatsapp-media.service";
+import { createManualMediaDelivery, ManualMediaDeliveryError } from "@/lib/manual-media-delivery";
+import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
+import { AuthorityError } from "@/lib/conversation-authority-contract";
+import { isOpenCreditConversation, openCreditChannelRef } from "@/lib/conversation-channel.service";
 
-type RouteContext = {
-  params: Promise<{ id: string }>;
-};
-
-export async function POST(request: NextRequest, context: RouteContext) {
-  let authorizedConversation: { id: string; companyId: string } | null = null;
-
+export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
     const session = await getSessionFromRequest(request);
-    if (!session) {
-      return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
-    }
-
-    const access = await resolveConversationAccess({
-      db: prisma,
-      session,
-      conversationId: (await context.params).id
-    });
-
-    if (access.status === "not_found") {
-      return NextResponse.json({ error: "Conversa nao encontrada." }, { status: 404 });
-    }
-
-    if (access.status === "forbidden") {
-      return NextResponse.json({ error: "Conversa atribuida a outro atendente." }, { status: 403 });
-    }
-
-    const channel = await prisma.conversation.findFirst({
-      where: { id: access.conversation.id, contact: { companyId: session.companyId } },
-      select: { channel: true, channelRef: openCreditChannelRef }
-    });
+    if (!session) return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
+    const access = await resolveConversationAccess({ db: prisma, session, conversationId: (await context.params).id });
+    if (access.status === "not_found") return NextResponse.json({ error: "Conversa nao encontrada." }, { status: 404 });
+    if (access.status === "forbidden") return NextResponse.json({ error: "Conversa atribuida a outro atendente." }, { status: 403 });
+    const channel = await prisma.conversation.findFirst({ where: { id: access.conversation.id, contact: { companyId: session.companyId } },
+      select: { channel: true, channelRef: openCreditChannelRef } });
     if (!channel) return publicErrorResponse({ code: "NOT_FOUND", status: 404 });
     if (isOpenCreditConversation(channel)) return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
-
-    const limited = await enforceRateLimits([
-      {
-        category: "media-upload",
-        identifiers: [session.companyId, session.id],
-        ...rateLimitPolicies.mediaUpload
-      }
-    ]);
+    const limited = await enforceRateLimits([{ category: "media-upload", identifiers: [session.companyId, session.id], ...rateLimitPolicies.mediaUpload }]);
     if (limited) return limited;
-
-    authorizedConversation = { id: access.conversation.id, companyId: session.companyId };
-
-    const formData = await request.formData();
-    const file = formData.get("file");
-    const caption = formData.get("caption");
-
-    if (!(file instanceof File)) {
-      return NextResponse.json({ error: "Arquivo obrigatorio." }, { status: 400 });
-    }
-
-    if (file.size > maxMediaSize) {
-      return NextResponse.json(
-        { error: "Arquivo acima do limite de 16 MB." },
-        { status: 400 }
-      );
-    }
-
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const conversation = await sendConversationMedia({
-      conversationId: authorizedConversation.id,
-      companyId: session.companyId,
-      userId: session.id,
-      fileName: file.name || "arquivo",
-      mimeType: file.type || "application/octet-stream",
-      bytes,
-      recordedAudio: formData.get("recordedAudio") === "true",
-      caption: typeof caption === "string" ? caption : undefined
+    const form = await request.formData(), file = form.get("file"), caption = form.get("caption"), reply = form.get("replyToMessageId");
+    const reconcileOnly = form.get("reconcileOnly") === "true";
+    if (!reconcileOnly && (!(file instanceof File) || !file.size || file.size > maxMediaSize)) return NextResponse.json({ error: "Arquivo obrigatorio, com no maximo 16 MB." }, { status: 400 });
+    const service = createManualMediaDelivery({ db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" });
+    const token = request.cookies.get(sessionCookie.name)?.value;
+    const result = await service.send({ session, conversationId: access.conversation.id, intentId: form.get("intentId"), reconcileOnly,
+      retryUpload: form.get("retryUpload") === "true", caption: typeof caption === "string" ? caption : undefined,
+      replyToMessageId: typeof reply === "string" ? reply : undefined,
+      file: !reconcileOnly && file instanceof File ? { fileName: file.name || "arquivo", mimeType: file.type || "application/octet-stream",
+        bytes: Buffer.from(await file.arrayBuffer()), recordedAudio: form.get("recordedAudio") === "true" } : undefined,
+      signal: request.signal,
+      authorize: async tx => {
+        // Bypass the initial request cache; the service holds User/Conversation locks at dispatch.
+        const fresh = await validateSessionToken(token, id => tx.user.findUnique({ where: { id },
+          select: { id: true, companyId: true, name: true, email: true, role: true, passwordHash: true }
+        }) as Promise<SessionSecurityUser | null>);
+        return fresh?.user.id === session.id && fresh.user.companyId === session.companyId && fresh.user.role === session.role;
+      }
     });
-
-    return NextResponse.json({ conversation });
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
-    if (error instanceof CltPilotSendConflict) return publicErrorResponse({ code: "CONFLICT", status: 409 });
-    if (error instanceof OpenCreditTransportBlockedError) return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
-    const message = "Falha ao enviar midia.";
-
-    if (authorizedConversation) {
-      await saveFailedOutboundMessage({
-        companyId: authorizedConversation.companyId,
-        conversationId: authorizedConversation.id,
-        body: "Falha ao enviar midia.",
-        type: "document",
-        errorMessage: message
-      }).catch(() => null);
+    if (error instanceof ManualMediaDeliveryError) {
+      const message = error.code === "MEDIA_ACCEPTED_PENDING" ? "Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar."
+        : error.code === "MEDIA_SEND_UNCERTAIN" ? "Resultado do envio incerto. Verifique sem reenviar."
+        : error.code === "MEDIA_UPLOAD_UNCONFIRMED" ? "Upload nao confirmado. Nenhuma mensagem foi despachada; tente novamente com o mesmo arquivo."
+        : "Nao foi possivel concluir esta intencao de midia. Verifique o estado antes de tentar novamente.";
+      return NextResponse.json({ error: message, code: error.code, ...(error.delivery ? { delivery: error.delivery } : {}) },
+        { status: error.status, headers: { "Cache-Control": "no-store" } });
     }
-
-    safeLogError("http-api", error, {
-      operation: "conversation-media-send",
-      route: "/api/conversations/[id]/messages/media",
-      publicErrorCode: "MESSAGE_SEND_FAILED",
-      status: 500,
-      conversationId: (await context.params).id
-    });
-
-    return publicErrorResponse({
-      code: "MESSAGE_SEND_FAILED",
-      status: 500,
-      message: "Nao foi possivel enviar midia."
-    });
+    if (error instanceof CltPilotSendConflict || error instanceof AuthorityError) return publicErrorResponse({ code: "CONFLICT", status: 409 });
+    // Never manufacture a failed Message for an ambiguous send or expose provider/DB exceptions.
+    return NextResponse.json({ error: "Resultado indisponivel. Preserve a intencao e verifique sem reenviar." }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 }
