@@ -50,6 +50,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
   } catch (error) {
     if (error instanceof ManualMediaDeliveryError) {
       const message = error.code === "MEDIA_ACCEPTED_PENDING" ? "Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar."
+        : error.code === "MEDIA_INTENT_CONFLICT" ? "Arquivo ou contexto diferente da intencao pendente. Verifique a midia anterior ou escolha criar outra intencao de midia."
+        : error.code === "MEDIA_NOT_COMPLETED" ? "Ainda nao ha recibo suficiente para confirmar esta midia. Nao reenvie automaticamente; a verificacao nao realiza novo envio."
         : error.code === "MEDIA_SEND_UNCERTAIN" ? "Resultado do envio incerto. Verifique sem reenviar."
         : error.code === "MEDIA_UPLOAD_UNCONFIRMED" ? "Upload nao confirmado. Nenhuma mensagem foi despachada; tente novamente com o mesmo arquivo."
         : "Nao foi possivel concluir esta intencao de midia. Verifique o estado antes de tentar novamente.";

@@ -237,3 +237,59 @@ O formato HTTP/CSV é preservado; não há migração coordenada de clientes.
 
 Produção, Railway, disparos reais, Meta real, bancos reais e captação OpenCredit não
 foram acionados nesta entrega. Não realizar merge ou deploy como parte desta tarefa.
+
+## Integracao final com o hotfix de midias PR #290
+
+Main incorporada na branch do PR #289: `9d8ef789de483d4696c44a1690f4a125bfb9de86`.
+Head de analytics aprovado antes da integracao: `72cdeb0ec6d6d04ff780256027aaea68a472dd0b`.
+A incorporacao local nao apresentou conflitos. Nao houve merge do PR na main.
+
+Os 19 arquivos auditados de analytics e os 11 arquivos do hotfix eram conjuntos
+disjuntos. A comparacao por hash Git confirmou preservacao integral dos dois
+pacotes antes deste acrescimo documental. Nenhum codigo funcional, fixture,
+assertion, timeout, workflow, schema ou migration precisou ser corrigido.
+O workflow conserva todas as etapas de atendimento e midia da main e a etapa
+adicional de equivalencia/estabilidade do PR #289. Os indicadores, CSV e o golden
+de 108 resultados continuam exatamente os aprovados, sem regenerar expectativas.
+
+Revalidacao nesta integracao, com Node 24.14.1, Prisma 5.22 e PostgreSQL 18.6
+descartavel exclusivo; a CI remota permanece em Linux/Node 20:
+
+| Verificacao local | Resultado |
+| --- | --- |
+| Analytics PostgreSQL original: indicadores, isolamento, HMAC e CSV | 28 PASS |
+| Equivalencia integral, snapshots, CSV e estabilidade | 10 PASS |
+| Analytics SQLite em arquivo temporario exclusivo | 4 PASS |
+| Analytics, campanhas, intents, historico, contratos compactos e seguranca | 122 PASS |
+| Midia duravel, incluindo todo o hardening do PR #290 | 71 PASS |
+| Texto duravel | 19 PASS |
+| Respostas compactas e compatibilidade legada | 43 PASS |
+| Atribuicao operacional, isolamento e concorrencia | 23 PASS |
+| Autoridade humana, transferencia e encerramento transacional | 36 PASS |
+
+Total desta rodada: 356 testes aprovados, sem skips ou cancelamentos. As dez
+leituras de 3.000 destinatarios, em conexoes independentes, ficaram entre
+693 e 923 ms. Sao observacoes deste ambiente, nao um novo benchmark pareado nem
+garantia de latencia em producao. O cenario original com milhares tambem passou;
+registrou SLOW_READ de 5.389 ms, sem exceder os limites existentes. Sua duracao
+total de 10.444 ms inclui o preparo do fixture e nao e tempo de um statement.
+
+A primeira tentativa de preparar o PostgreSQL falhou antes dos testes; apos
+confirmacao explicita de prontidao por pg_isready, as 51 migrations existentes
+foram aplicadas. Os bancos das suites foram isolados. SQLite foi preparado e
+validado separadamente; em seguida o client PostgreSQL foi restaurado. Nenhum
+banco compartilhado ou de producao foi utilizado.
+
+A limitacao de 100.000 destinatarios descrita no benchmark permanece aberta.
+Nao se repetiu nem se declarou aprovado esse volume nesta integracao. Limites de
+statement/transacao, cap de CSV e massas de teste continuam inalterados.
+
+O analytics continua READ ONLY: nao altera recibos, mensagens, atribuicao,
+autoridade ou intencoes historicas. As suites de midia confirmam preservacao de
+recibos autenticados, UNKNOWN, DISPATCHING, atribuicao valida e rejeicao de
+restauracao de autoridade antiga. Nenhum transporte real foi acionado.
+
+Uma reversao futura deve remover apenas o diff analitico do PR #289 na main
+vigente, preservando o hotfix #290; nao deve desfazer a incorporacao da main nem
+limpar registros, reenviar mensagens ou reativar integracoes. Publicacao da
+branch e CI nao autorizam merge do PR, deploy ou operacoes em producao.
