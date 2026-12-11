@@ -107,7 +107,35 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
     return db.outboundOperation.findUnique({ where: { companyId_channelId_logicalKey: {
       companyId: row.companyId, channelId: row.channelId, logicalKey: nativeKey(row) } } });
   }
-  async function complete(row: ManualMediaSendIntent, input: ManualMediaInput | null) {
+  async function operationalWitness(tx: Prisma.TransactionClient, row: ManualMediaSendIntent) {
+    // A live, process-local capability, never reconstructed from a receipt or retry.
+    // xmin also fences ABA changes (including writes that preserve updatedAt).
+    if (database.provider === "postgresql") {
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${row.actorUserId} AND "companyId"=${row.companyId} FOR SHARE`;
+      await tx.$queryRaw`SELECT id FROM "Contact" WHERE id=${row.contactId} AND "companyId"=${row.companyId} FOR SHARE`;
+      await tx.$queryRaw`SELECT id FROM "Channel" WHERE id=${row.channelId} AND "companyId"=${row.companyId} FOR SHARE`;
+      const rows = await tx.$queryRaw<Array<{ conversation: string; actor: string; contact: string; channel: string }>>`
+        SELECT c.xmin::text AS conversation, u.xmin::text AS actor, p.xmin::text AS contact, ch.xmin::text AS channel
+        FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId"
+        JOIN "User" u ON u.id=${row.actorUserId} AND u."companyId"=p."companyId"
+        JOIN "Channel" ch ON ch.id=${row.channelId} AND ch."companyId"=p."companyId"
+        WHERE c.id=${row.conversationId} AND p.id=${row.contactId} AND p."companyId"=${row.companyId}`;
+      if (!rows[0]) return null;
+      const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
+      return digest(JSON.stringify([rows[0], authority?.id, authority?.generation.toString(), authority?.state, authority?.ownerUserId]));
+    }
+    const conversation = await tx.conversation.findUnique({ where: { id: row.conversationId } });
+    const actor = await tx.user.findFirst({ where: { id: row.actorUserId, companyId: row.companyId } });
+    const contact = await tx.contact.findFirst({ where: { id: row.contactId, companyId: row.companyId } });
+    const channel = await tx.channel.findFirst({ where: { id: row.channelId, companyId: row.companyId } });
+    const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
+    if (!conversation || !actor || !contact || !channel) return null;
+    // SQLite's local-development adapter retains the existing timestamp fence;
+    // PostgreSQL above additionally detects same-timestamp/ABA row replacements.
+    return digest(JSON.stringify([conversation, actor, contact, channel,
+      authority?.id, authority?.generation.toString(), authority?.state, authority?.ownerUserId]));
+  }
+  async function complete(row: ManualMediaSendIntent, input: ManualMediaInput | null, witness?: string | null) {
     const native = await nativeReceipt(row);
     if (native?.status === "DISPATCHING" && native.origin === "HUMAN" && native.actorUserId === row.actorUserId &&
       native.conversationId === row.conversationId && native.reservationToken && row.providerMessageId) {
@@ -118,6 +146,11 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
     const result = await storage.transaction(async tx => {
       // Same order as closure/transfer: Conversation -> Authority (when present) -> intent.
       if (database.provider === "postgresql") await tx.$queryRaw`SELECT c.id FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId" WHERE c.id=${row.conversationId} AND p."companyId"=${row.companyId} FOR UPDATE OF c`;
+      if (witness && await tx.conversationAuthority.findFirst({ where: { conversationId: row.conversationId } })) {
+        await storage.lock(tx, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId });
+      }
+      const live = !!(input && witness && !input.signal?.aborted && witness === await operationalWitness(tx, row) &&
+        (!input.authorize || await input.authorize(tx)) && !input.signal?.aborted);
       if (database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "ManualMediaSendIntent" WHERE id=${row.id} FOR UPDATE`;
       else await tx.$executeRaw`UPDATE "ManualMediaSendIntent" SET id=id WHERE id=${row.id}`;
       const current = await tx.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
@@ -138,15 +171,19 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
           mimeType: current.preparedMimeType, fileName: current.preparedFileName, providerMessageId: current.providerMessageId,
           status: observed, ...(observed === "read" ? { readAt: new Date() } : {}), createdAt: sentAt, ...(reply?.fields ?? {}) } });
         await createActivity(tx, { contactId: c.contactId, userId: current.actorUserId, type: "MESSAGE_SENT", title: "Mensagem enviada", detail: body });
-        if (!c.lastMessageAt || c.lastMessageAt <= sentAt) {
-          await tx.conversation.updateMany({ where: { id: c.id, status: "PENDING" }, data: { status: "OPEN" } });
-          await tx.conversation.update({ where: { id: c.id }, data: { ...(!input || c.agentId || c.updatedAt > sentAt ? {} : { agent: { connect: { id: current.actorUserId } } }),
-            lastMessageAt: sentAt, lastMessagePreview: body, contact: { update: { lastMessage: body } } } });
-        }
         await tx.manualMediaSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });
       }
+      const message = await tx.message.findFirstOrThrow({ where: { id: "manual-media:" + current.id, conversationId: c.id }, select: { status: true, body: true, createdAt: true } });
+      // History can win the race with HTTP. Only the original live capability may
+      // apply legacy operational effects, even if the ledger is already completed.
+      if (live && message.status !== "failed" && (!c.lastMessageAt || c.lastMessageAt <= message.createdAt)) {
+        await tx.conversation.update({ where: { id: c.id }, data: {
+          ...(c.status === "PENDING" ? { status: "OPEN" } : {}),
+          ...(!c.agentId ? { agent: { connect: { id: current.actorUserId } } } : {}),
+          lastMessageAt: message.createdAt, lastMessagePreview: message.body, contact: { update: { lastMessage: message.body } }
+        } });
+      }
       const conversation = await tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationResponseInclude(input === null ? true : input.compactResponse) });
-      const message = await tx.message.findFirstOrThrow({ where: { id: "manual-media:" + current.id, conversationId: c.id }, select: { status: true } });
       return { conversation, providerStatus: message.status };
     });
     return { conversation: mapConversationResponse(result.conversation), delivery: { ...deliveryState(row), state: "COMPLETED", canRetry: false, canRetryUpload: false, providerStatus: result.providerStatus },
@@ -275,7 +312,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
     if (!claimed.count) throw new ManualMediaDeliveryError("MEDIA_SEND_UNCERTAIN", 409,
       { ...deliveryState(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } })), canRetry: false });
     row = await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } });
-    let invoked = false, accepted: string | null = null;
+    let invoked = false, accepted: string | null = null, witness: string | null = null;
     try {
       await withCltHumanSend(db, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId }, row.actorUserId, async () => {
         // Never use the retrying storage.transaction helper around transport initiation.
@@ -301,6 +338,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
           if (!accessToken) deny("MEDIA_BINDING_CHANGED");
           if (input.signal?.aborted || input.authorize && !await input.authorize(tx)) deny("FORBIDDEN", 403);
           if (input.signal?.aborted) deny("FORBIDDEN", 403);
+          const admittedWitness = await operationalWitness(tx, row);
           invoked = true;
           const pending = transport.send({ phoneNumberId: channel.phoneNumberId, accessToken, to: normalizeContactPhone(c.contact.phone),
             mediaId: row.mediaId!, mediaType: row.mediaType as MetaMediaType, fileName: row.preparedFileName!, caption: row.caption,
@@ -320,8 +358,10 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
             return response;
           });
           void pending.catch(() => {});
-          return { pending };
+          return { pending, admittedWitness };
         }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 2000, timeout: 5000 });
+        // Never grant operational effects if the admission transaction rolled back.
+        witness = dispatched.admittedWitness;
         const response = await dispatched.pending; accepted = readMetaMessageId(response);
         if (accepted) await acknowledge(row, accepted).catch(() => {});
         return response;
@@ -334,14 +374,14 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       } });
       if (!accepted) throw Error("PROVIDER_RESULT_UNKNOWN");
       await acknowledge(row, accepted);
-      return await complete(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } }), input);
+      return await complete(await db.manualMediaSendIntent.findUniqueOrThrow({ where: { id: row.id } }), input, witness);
     } catch (error) {
       const persisted = await db.manualMediaSendIntent.findUnique({ where: { id: row.id } }).catch(() => null);
       if (persisted?.providerMessageId && ["ACCEPTED", "COMPLETED"].includes(persisted.status)) {
-        try { return await complete(persisted, input); } catch { /* Preserve the durable receipt for reconciliation. */ }
+        try { return await complete(persisted, input, witness); } catch { /* Preserve the durable receipt for reconciliation. */ }
       }
       if (accepted) {
-        try { await acknowledge(row, accepted); return await complete({ ...row, status: "ACCEPTED", providerMessageId: accepted }, input); } catch { /* Never replay the transport. */ }
+        try { await acknowledge(row, accepted); return await complete({ ...row, status: "ACCEPTED", providerMessageId: accepted }, input, witness); } catch { /* Never replay the transport. */ }
         throw new ManualMediaDeliveryError("MEDIA_ACCEPTED_PENDING", 503, { ...deliveryState(row), state: "ACCEPTED", canRetry: false });
       }
       const reset = await db.manualMediaSendIntent.updateMany({ where: { id: row.id, status: "DISPATCHING", dispatchToken: token }, data: {

@@ -102,6 +102,58 @@ keeps a simulated connection alive with teardown, still waits the original 15
 seconds, and additionally checks TimeoutError and elapsed time. No production
 timeout or retry policy changed; the old CI execution was not rerun.
 
+## PR #290 operational hardening
+
+The pre-hardening PostgreSQL reproduction failed three new assertions: an
+ordinary unassigned send no longer claimed its original operator, and both a
+delivered and a failed historical receipt reopened a later PENDING conversation.
+The pre-hotfix implementation assigned an unassigned conversation in its live
+completion path; the early history-only completion had accidentally bypassed it.
+An isolated executable comparison loaded the service from main commit
+25064aeb2057dd114c07604ebc20d6a76f618614 in memory and ran it alongside the
+hardened service against synthetic PostgreSQL fixtures. Both assigned the
+original AGENT, opened the conversation and produced one dispatch and one Message.
+
+History and operational permission are now separate. Receipt-only completion
+creates the original Message and activity, advances delivery status and completes
+the immutable intent. It does not assign an operator, open a conversation, or
+rewrite current conversation/contact preview metadata. A reconciliation request
+cannot reconstruct permission to perform these operational changes.
+
+Only the original live send holds a process-local witness, captured at final
+admission and enabled after that transaction successfully commits. On PostgreSQL
+it contains hashed MVCC tuple identities for Conversation, User, Contact and
+Channel, plus the authority identity, generation, state and owner. Completion
+locks Conversation, then authority when present, and checks the witness, current
+session authorization and request cancellation before applying the legacy
+assignment/opening/preview effects. No new schema or persisted capability is
+introduced. Same-value/ABA writes invalidate the PostgreSQL witness, even when
+updatedAt is deliberately preserved. SQLite's development adapter instead checks
+a hashed current-row snapshot, retaining its timestamp-based limitation for
+same-timestamp ABA updates; this is not a claim of PostgreSQL-equivalent MVCC.
+
+The original HTTP request may apply those effects after an earlier webhook has
+already persisted history, but only if its live witness still matches. A failed
+delivery never grants these effects. Closure, transfer, unassignment, authority
+generation changes, user changes or session revocation prevent stale effects;
+the valid historical Message still survives. The capability is not persisted or
+recovered after process restart. Unrelated row changes conservatively suppress
+operational projection rather than guessing that permission remains valid.
+
+Deterministic tests use two Prisma clients and explicit barriers, not timing
+retries. They cover both HTTP/webhook orders, a lost HTTP response after a signed
+receipt, duplicate receipts, native finish, transfer/closure/unassignment during
+DISPATCHING, UNKNOWN recovery, delivery failure, cancellation, revoked sessions,
+and assignment/status ABA. Each checks one Message, one sent activity, one
+provider dispatch, canonical resultFingerprint, and unchanged current authority
+generation/owner. The expanded suite has 68 tests including its parent; the
+original 120-second suite timeout and 15-second provider deadline are unchanged.
+
+The live witness is deliberately conservative, not an external delivery
+guarantee. After a crash or a later operational change, historical persistence
+does not automatically claim an attendant or refresh the conversation preview.
+No historical production intent is modified by this patch or its synthetic tests.
+
 ## Limits and existing incident
 
 This is not an exactly-once external delivery guarantee. A process can die before
