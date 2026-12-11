@@ -1,3 +1,4 @@
+import * as mutationResponse from "./conversation-mutation-response";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -164,6 +165,7 @@ async function routeScenario(channel: boolean, mode: "OFF" | "SHADOW", row: Shad
     conversation: { update: async () => conversation } };
   class InvalidMessageReplyError extends Error {}
   const mocks = {
+    "@/lib/conversation-mutation-response": mutationResponse,
     "@/lib/manual-text-delivery-response": { manualTextDeliveryErrorResponse: () => null },
     "@/lib/manual-text-delivery": { createManualTextDelivery: (_db: unknown, _transport: unknown,
       dispatchObserver: (scope: typeof context) => void) => ({ send: async (input: { session: { id: string; companyId: string }; channelId: string; conversationId: string }) => {
@@ -190,7 +192,7 @@ async function routeScenario(channel: boolean, mode: "OFF" | "SHADOW", row: Shad
     "@/lib/conversation-lifecycle.service": {}, "@/lib/contacts": { normalizeContactPhone: (phone: string) => phone, getContactNormalizedPhone: (phone: string) => phone },
     "@/lib/conversation-message.service": { getConversationIntegration: async () => ({ conversation, channel: integration }),
       saveOutboundMessage: async () => { effects.push("message"); return conversation; } },
-    "@/lib/conversations": { conversationInclude: {}, mapConversation: (value: unknown) => value },
+    "@/lib/conversations": { conversationResponseInclude: () => ({}), mapConversationResponse: (value: unknown) => value, conversationInclude: {}, mapConversation: (value: unknown) => value },
     "@/lib/http-error-response": { publicErrorResponse: ({ status }: { status: number }) => new Response("failure", { status }) },
     "@/lib/message-delivery": { saveFailedOutboundMessage: async () => { effects.push("failed-message"); } },
     "@/lib/meta-whatsapp": { readMetaMessageId: () => "fake-provider-id", sendMetaTextMessage: async () => {
@@ -203,7 +205,7 @@ async function routeScenario(channel: boolean, mode: "OFF" | "SHADOW", row: Shad
     "@/lib/rate-limit": { enforceRateLimits: async () => null, rateLimitPolicies: { messageSend: {} } }
   };
   const post = loadRoute(`src/app/api/${channel ? "channels" : "conversations"}/[id]/messages/route.ts`, mocks);
-  const response = await post({ json: async () => ({ conversationId: "conversation", to: conversation.contact.phone,
+  const response = await post({ headers: new Headers(), json: async () => ({ conversationId: "conversation", to: conversation.contact.phone,
     body: "synthetic", companyId: "untrusted-company", ownerUserId: "untrusted-owner", direction: options.inbound ? "inbound" : "outbound" }) },
   { params: Promise.resolve({ id: channel ? "channel" : "conversation" }) });
   const result = { status: response.status, body: await response.text(), effects };

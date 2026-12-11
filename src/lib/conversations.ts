@@ -41,6 +41,18 @@ export const conversationMetadataInclude = {
   contact: conversationInclude.contact, agent: conversationInclude.agent, tags: conversationInclude.tags
 } satisfies Prisma.ConversationInclude;
 
+/** Negotiated per operation; the default/legacy projection remains unchanged. */
+export function conversationResponseInclude(compactResponse = false) {
+  return compactResponse ? conversationMutationInclude : conversationInclude;
+}
+
+export function mapConversationResponse(conversation: ConversationListWithRelations & {
+  messages?: ConversationWithRelations["messages"];
+}) {
+  // Internal adapter only. The compact HTTP serializer omits these history fields explicitly.
+  return mapConversation({ ...conversation, messages: conversation.messages ?? [] });
+}
+
 export const conversationListSelect = {
   id: true,
   status: true,
@@ -111,6 +123,10 @@ export const conversationListSelect = {
   }
 } satisfies Prisma.ConversationSelect;
 
+export const conversationMutationInclude = {
+  contact: conversationListSelect.contact, agent: conversationListSelect.agent, tags: conversationListSelect.tags
+} satisfies Prisma.ConversationInclude;
+
 export type ConversationWithRelations = Prisma.ConversationGetPayload<{
   include: typeof conversationInclude;
 }>;
@@ -119,7 +135,7 @@ export type ConversationListWithRelations = Prisma.ConversationGetPayload<{
   select: typeof conversationListSelect;
 }>;
 
-export function mapConversation(conversation: ConversationWithRelations) {
+export function mapConversation(conversation: ConversationListWithRelations & { messages: ConversationWithRelations["messages"] }) {
   const lastMessage = conversation.messages.at(-1);
   const effectiveLastMessageAt =
     lastMessage &&

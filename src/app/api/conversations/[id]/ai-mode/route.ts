@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { normalizeAiMode, updateConversationAiMode } from "@/lib/ai-attendant.service";
@@ -11,6 +12,9 @@ type RouteContext = {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
@@ -36,6 +40,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
 
     const conversation = await updateConversationAiMode({
+      compactResponse,
       conversationId: (await context.params).id,
       companyId: session.companyId,
       mode:
@@ -47,7 +52,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       paused: body?.paused
     });
 
-    return NextResponse.json({ conversation });
+    return conversationMutationResponse({ conversation }, compactResponse);
   } catch (error) {
     if (error instanceof OpenCreditTransportBlockedError) {
       return NextResponse.json({ code: "FORBIDDEN" }, { status: 403 });

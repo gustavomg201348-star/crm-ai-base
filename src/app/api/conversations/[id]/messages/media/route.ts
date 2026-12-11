@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest, sessionCookie, validateSessionToken, type SessionSecurityUser } from "@/lib/auth";
 import { resolveConversationAccess } from "@/lib/conversation-access-control";
@@ -12,6 +13,9 @@ import { isOpenCreditConversation, openCreditChannelRef } from "@/lib/conversati
 
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
     if (!session) return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
     const access = await resolveConversationAccess({ db: prisma, session, conversationId: (await context.params).id });
@@ -28,7 +32,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (!reconcileOnly && (!(file instanceof File) || !file.size || file.size > maxMediaSize)) return NextResponse.json({ error: "Arquivo obrigatorio, com no maximo 16 MB." }, { status: 400 });
     const service = createManualMediaDelivery({ db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" });
     const token = request.cookies.get(sessionCookie.name)?.value;
-    const result = await service.send({ session, conversationId: access.conversation.id, intentId: form.get("intentId"), reconcileOnly,
+    const result = await service.send({ compactResponse, session, conversationId: access.conversation.id, intentId: form.get("intentId"), reconcileOnly,
       retryUpload: form.get("retryUpload") === "true", caption: typeof caption === "string" ? caption : undefined,
       replyToMessageId: typeof reply === "string" ? reply : undefined,
       file: !reconcileOnly && file instanceof File ? { fileName: file.name || "arquivo", mimeType: file.type || "application/octet-stream",
@@ -42,7 +46,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
         return fresh?.user.id === session.id && fresh.user.companyId === session.companyId && fresh.user.role === session.role;
       }
     });
-    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+    return conversationMutationResponse(result, compactResponse);
   } catch (error) {
     if (error instanceof ManualMediaDeliveryError) {
       const message = error.code === "MEDIA_ACCEPTED_PENDING" ? "Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar."

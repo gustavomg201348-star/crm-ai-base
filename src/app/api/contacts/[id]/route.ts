@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, contactMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { createActivity } from "@/lib/activities";
@@ -5,6 +6,8 @@ import { validateContactReferences } from "@/lib/contact-reference-validation";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import {
   contactInclude,
+  contactMutationInclude,
+  mapContactMutation,
   findContactByNormalizedPhone,
   getContactNormalizedPhone,
   logContactNameMutationAttempt,
@@ -83,13 +86,15 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
       return NextResponse.json({ error: "Nao autenticado." }, { status: 401 });
     }
 
-    const existing = await findOwnedContact((await context.params).id, session.companyId);
+    const existing = await prisma.contact.findFirst({ where: { id: (await context.params).id, companyId: session.companyId } });
 
     if (!existing) {
       return NextResponse.json({ error: "Contato nao encontrado." }, { status: 404 });
@@ -294,7 +299,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
             ? { archivedAt: body.archived ? new Date() : null }
             : {})
         },
-        include: contactInclude
+        include: compactResponse ? contactMutationInclude : contactInclude
       });
 
       await createActivity(tx, {
@@ -314,7 +319,8 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       return updated;
     });
 
-    return NextResponse.json({ contact: mapContact(contact) });
+    if (compactResponse) return contactMutationResponse(mapContactMutation(contact));
+    return NextResponse.json({ contact: mapContact(contact as Parameters<typeof mapContact>[0]) });
   } catch (error) {
     if (
       isPrismaUniqueViolation(error) &&

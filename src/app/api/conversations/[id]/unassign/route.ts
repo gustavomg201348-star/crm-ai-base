@@ -1,4 +1,5 @@
-import { NextResponse, type NextRequest } from "next/server";
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
+import { type NextRequest } from "next/server";
 import { unassignConversation } from "@/lib/lead-assignment";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import { getSessionOrUnauthorized, requireAdmin } from "@/lib/permissions";
@@ -10,6 +11,9 @@ type RouteContext = {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const { session, response } = await getSessionOrUnauthorized(request);
     if (!session) return response;
 
@@ -17,12 +21,13 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     if (blocked) return blocked;
 
     const conversation = await unassignConversation({
+      compactResponse,
       companyId: session.companyId,
       conversationId: (await context.params).id,
       assignedByUserId: session.id
     });
 
-    return NextResponse.json({ conversation });
+    return conversationMutationResponse({ conversation }, compactResponse);
   } catch (error) {
     safeLogError("http-api", error, {
       operation: "conversation-unassign",

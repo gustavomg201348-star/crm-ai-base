@@ -1,3 +1,5 @@
+import { conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import {
@@ -67,6 +69,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
@@ -87,10 +92,10 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
 
     const conversation = await updateConversationStatus({
       db: prisma, provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite"
-    }, { companyId: session.companyId, conversationId: existing.id, actorUserId: session.id,
+    }, { compactResponse, companyId: session.companyId, conversationId: existing.id, actorUserId: session.id,
       ...body });
 
-    return NextResponse.json({ conversation: mapConversation(conversation) });
+    return conversationMutationResponse({ conversation: mapConversationResponse(conversation) }, compactResponse);
   } catch (error) {
     if (error instanceof InvalidConversationStatusInput) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof ConversationStatusError) return NextResponse.json({ error: error.message }, { status: error.status });
