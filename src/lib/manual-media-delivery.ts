@@ -114,8 +114,10 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       await tx.$queryRaw`SELECT id FROM "User" WHERE id=${row.actorUserId} AND "companyId"=${row.companyId} FOR SHARE`;
       await tx.$queryRaw`SELECT id FROM "Contact" WHERE id=${row.contactId} AND "companyId"=${row.companyId} FOR SHARE`;
       await tx.$queryRaw`SELECT id FROM "Channel" WHERE id=${row.channelId} AND "companyId"=${row.companyId} FOR SHARE`;
-      const rows = await tx.$queryRaw<Array<{ conversation: string; actor: string; contact: string; channel: string }>>`
-        SELECT c.xmin::text AS conversation, u.xmin::text AS actor, p.xmin::text AS contact, ch.xmin::text AS channel
+      const rows = await tx.$queryRaw<Array<{ conversation: string; actor: string; contact: Prisma.JsonValue; channel: Prisma.JsonValue }>>`
+        SELECT c.xmin::text AS conversation, u.xmin::text AS actor,
+          jsonb_build_array(p."companyId",p.phone,p."archivedAt") AS contact,
+          jsonb_build_array(ch."companyId",ch.provider,ch.type,ch.status,ch."phoneNumberId",ch."wabaId",ch."accessToken") AS channel
         FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId"
         JOIN "User" u ON u.id=${row.actorUserId} AND u."companyId"=p."companyId"
         JOIN "Channel" ch ON ch.id=${row.channelId} AND ch."companyId"=p."companyId"
@@ -124,10 +126,16 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
       return digest(JSON.stringify([rows[0], authority?.id, authority?.generation.toString(), authority?.state, authority?.ownerUserId]));
     }
-    const conversation = await tx.conversation.findUnique({ where: { id: row.conversationId } });
-    const actor = await tx.user.findFirst({ where: { id: row.actorUserId, companyId: row.companyId } });
-    const contact = await tx.contact.findFirst({ where: { id: row.contactId, companyId: row.companyId } });
-    const channel = await tx.channel.findFirst({ where: { id: row.channelId, companyId: row.companyId } });
+    const conversation = await tx.conversation.findUnique({ where: { id: row.conversationId }, select: {
+      id: true, contactId: true, channelId: true, channel: true, agentId: true, status: true,
+      aiMode: true, aiPaused: true, updatedAt: true, lastMessageAt: true
+    } });
+    const actor = await tx.user.findFirst({ where: { id: row.actorUserId, companyId: row.companyId },
+      select: { id: true, companyId: true, role: true, passwordHash: true } });
+    const contact = await tx.contact.findFirst({ where: { id: row.contactId, companyId: row.companyId },
+      select: { companyId: true, phone: true, archivedAt: true } });
+    const channel = await tx.channel.findFirst({ where: { id: row.channelId, companyId: row.companyId },
+      select: { companyId: true, provider: true, type: true, status: true, phoneNumberId: true, wabaId: true, accessToken: true } });
     const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
     if (!conversation || !actor || !contact || !channel) return null;
     // SQLite's local-development adapter retains the existing timestamp fence;

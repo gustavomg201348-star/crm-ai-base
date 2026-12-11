@@ -66,7 +66,17 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
       assert.equal(c.status, "OPEN");
       assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
     });
-    for (const change of ["transfer", "unassign", "pending-ABA", "assignment-ABA", "close", "password", "role", "authority", "cancel", "session"] as const) {
+    await t.test("unrelated channel/contact telemetry cannot suppress a still-authorized live assignment", async () => {
+      const f = await fixture(), tr = transport({ send: async () => {
+        await peer.channel.update({ where: { id: f.channel.id }, data: { lastWebhookReceivedAt: new Date() } });
+        await peer.contact.update({ where: { id: f.contact.id }, data: { lastMessage: "Synthetic other-channel preview" } });
+      } });
+      await createManualMediaDelivery(database, tr.fake).send(f.input);
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.agentId, f.user.id);assert.equal(c.status, "OPEN");
+      assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
+    });
+    for (const change of ["transfer", "unassign", "pending-ABA", "assignment-ABA", "close", "password", "role", "authority", "channel-binding", "contact-binding", "cancel", "session"] as const) {
       await t.test("live receipt cannot undo post-dispatch " + change, async () => {
         const f = await fixture(), entered = barrier(), release = barrier(), abort = new AbortController();
         const { assignConversationToUser, unassignConversation } = await import("./lead-assignment");
@@ -87,6 +97,8 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
         if (change === "close") { const { updateConversationStatus } = await import("./conversation-status.service");await updateConversationStatus({ db: peer, provider: "postgresql" }, { companyId: f.company.id, conversationId: f.c.id, actorUserId: f.user.id, status: "RESOLVED" }); }
         if (change === "password") await peer.user.update({ where: { id: f.user.id }, data: { passwordHash: "synthetic-revoked" } });
         if (change === "role") await peer.user.update({ where: { id: f.user.id }, data: { role: "AGENT" } });
+        if (change === "channel-binding") await peer.channel.update({ where: { id: f.channel.id }, data: { accessToken: "synthetic-rotated" } });
+        if (change === "contact-binding") await peer.contact.update({ where: { id: f.contact.id }, data: { phone: "5548999999999" } });
         if (change === "authority") { const { createConversationAuthorityService } = await import("./conversation-authority.service");await createConversationAuthorityService({ db: peer, provider: "postgresql" }).initialize({ companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id, actorUserId: f.user.id, state: "HUMAN_QUEUE", logicalKey: randomUUID(), reason: "SYNTHETIC_POST_DISPATCH" }); }
         if (change === "cancel") abort.abort();
         if (change === "session") authorized = false;

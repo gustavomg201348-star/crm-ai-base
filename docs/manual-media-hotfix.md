@@ -122,8 +122,9 @@ cannot reconstruct permission to perform these operational changes.
 
 Only the original live send holds a process-local witness, captured at final
 admission and enabled after that transaction successfully commits. On PostgreSQL
-it contains hashed MVCC tuple identities for Conversation, User, Contact and
-Channel, plus the authority identity, generation, state and owner. Completion
+it contains hashed MVCC tuple identities for Conversation and User, the relevant
+Contact/Channel scope and dispatch bindings, plus authority identity, generation,
+state and owner. Completion
 locks Conversation, then authority when present, and checks the witness, current
 session authorization and request cancellation before applying the legacy
 assignment/opening/preview effects. No new schema or persisted capability is
@@ -146,12 +147,19 @@ receipt, duplicate receipts, native finish, transfer/closure/unassignment during
 DISPATCHING, UNKNOWN recovery, delivery failure, cancellation, revoked sessions,
 and assignment/status ABA. Each checks one Message, one sent activity, one
 provider dispatch, canonical resultFingerprint, and unchanged current authority
-generation/owner. The expanded suite has 68 tests including its parent; the
+generation/owner. The expanded suite has 71 tests including its parent; the
 original 120-second suite timeout and 15-second provider deadline are unchanged.
 
 The live witness is deliberately conservative, not an external delivery
 guarantee. After a crash or a later operational change, historical persistence
 does not automatically claim an attendant or refresh the conversation preview.
+
+A further red/green regression showed why Channel/Contact telemetry must not be
+an MVCC authorization fence: another webhook updates lastWebhookReceivedAt, and
+another channel can update the shared contact preview without revoking this send.
+The witness therefore checks their authorization-relevant fields under locks,
+not their whole-row xmin. Tests preserve assignment under unrelated telemetry,
+while changed destination or channel credentials still suppress stale effects.
 No historical production intent is modified by this patch or its synthetic tests.
 
 ## Limits and existing incident
