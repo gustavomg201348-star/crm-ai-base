@@ -232,6 +232,9 @@ jobs:
       - name: Validate passive OpenCredit consumer authorization evidence
         run: npx --yes tsx@4.20.6 --test src/lib/opencredit-consumer-authorization.test.ts
 
+      - name: Validate exact and alternate contact phone identity
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/contacts.test.ts src/lib/phone-normalization.service.test.ts
+
       - name: Validate contact import boundaries and campaign integration
         run: npx --yes tsx@4.20.6 --test src/lib/contact-import.service.test.ts src/lib/contact-import-confirm-handler.test.ts src/lib/contact-import-upload.test.ts src/lib/contact-import-preview-security.test.ts src/lib/campaigns.test.ts src/lib/campaign-template-recipient-variables.test.ts
 
