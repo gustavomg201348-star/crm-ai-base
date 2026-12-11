@@ -162,5 +162,23 @@ for(const mobile of [false,true]){
  results.push({viewport:mobile?'390x844':'1440x900',pendingRetainsFile:true,reconcileWithoutResend:true,paginatedHistorySingleMessage:true,captionPreserved:true,newIntentSameBytes:true,lateResponseFenced:true,...app.mediaStats(),result:'PASS'});
  }catch(error){await app.page.screenshot({path:resolve(output,mobile?'failure-mobile.png':'failure-desktop.png')});console.error((await app.page.locator('body').innerText()).slice(-6500));throw error;}finally{await app.close();}
 }
+const app=await prepare(10);
+try{
+ await app.open();
+ const input=app.page.getByPlaceholder('Digite uma mensagem...').filter({visible:true});await input.fill('Synthetic retained draft');
+ const picker=app.page.locator('input[type=file]').first();
+ const send=app.page.getByRole('button',{name:'Enviar',exact:true}).filter({visible:true});
+ await picker.setInputFiles({name:'first.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 first synthetic')});await send.click();
+ await app.page.getByRole('button',{name:'Verificar mídia sem reenviar',exact:true}).waitFor();
+ await picker.setInputFiles({name:'different.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.7 different synthetic')});await send.click();
+ await app.page.getByText(/Existe uma mídia pendente diferente/).waitFor();
+ assert.equal(app.mediaStats().mediaPosts,1);assert.equal(app.mediaStats().mediaAcceptances,1);
+ app.page.once('dialog',dialog=>dialog.accept());await app.page.getByRole('button',{name:'Criar outra intenção de mídia',exact:true}).click();
+ assert.equal(await input.inputValue(),'Synthetic retained draft');assert.equal(app.mediaStats().mediaPosts,1);
+ app.mediaMode(false);await send.click();
+ await app.page.waitForFunction(()=>!document.querySelector('input[type=file]')?.files?.length);
+ assert.equal(app.mediaStats().mediaAcceptances,2);assert.equal(app.mediaStats().mediaPosts,2);assert.equal(app.errors.length,0);
+ results.push({differentFileBlockedBeforePost:true,deliberateNewIntent:true,previousIntentNotReplayed:true,draftPreserved:true,...app.mediaStats(),result:'PASS'});
+}finally{await app.close();}
 console.log(JSON.stringify(results,null,2));await writeFile(resolve(output,'media-browser-results.json'),JSON.stringify(results,null,2));
 }finally{await browser.close();}

@@ -1632,7 +1632,7 @@ export default function Home() {
   mutationClientRef.current = mutationClient;
   const mutateAttendance = (url: string, init: RequestInit) => mutationClient.fetch(url, init);
   const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string } | null>(null);
-  const [mediaControllers] = useState(() => new Map<string, ManualTextIntentController>());
+  const [mediaControllers] = useState(() => new Map<string, ReturnType<typeof createManualMediaIntentController>>());
   const mediaIntents = useMemo(() => {
     const namespace = `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`;
     const controller = mediaControllers.get(namespace) ?? createManualMediaIntentController(namespace, () => window.sessionStorage);
@@ -3744,6 +3744,10 @@ export default function Home() {
       }
       if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
         mergeConversation(data.conversation, "send-media-response", signal);
+        if (data.delivery?.providerStatus === "failed") {
+          setMediaDeliveryNotice({ signal, intentId, delivery: data.delivery, message: "Falha de entrega confirmada no histórico. Preserve o arquivo; para uma nova tentativa, escolha criar outra intenção de mídia." });
+          signalAttendanceUpdate();return false;
+        }
         if (mediaIntents.peek(conversationId) === intentId) mediaIntents.complete(conversationId);
         setMediaDeliveryNotice({ signal, intentId, delivery: data.delivery, confirmed: true, message: "Mídia enviada e confirmada no histórico." });
         signalAttendanceUpdate(); return true;
@@ -3759,7 +3763,7 @@ export default function Home() {
   async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false, replyToMessageId?: string) {
     const signal = attendanceScope.conversationSignal(conversationId);
     if (signal.aborted) return false;
-    return mediaIntents.run(conversationId, async intentId => {
+    return mediaIntents.runFile(conversationId, file, { caption: caption?.trim(), recordedAudio, replyToMessageId }, async intentId => {
       const retryUpload = mediaDeliveryNotice?.intentId === intentId && mediaDeliveryNotice.delivery?.canRetryUpload;
       const form = new FormData();form.set("file", file);form.set("intentId", intentId);
       if (caption?.trim()) form.set("caption", caption.trim());
@@ -3768,6 +3772,9 @@ export default function Home() {
       if (retryUpload) form.set("retryUpload", "true");
       setMediaDeliveryNotice({ signal, intentId, message: "Enviando mídia…" });
       return mediaRequest(conversationId, form, intentId, signal);
+    }).catch(error => {
+      if (!signal.aborted) setAppError(error instanceof Error ? error.message : "Não foi possível preparar esta intenção de mídia.");
+      return false;
     });
   }
   async function verifyPendingMedia() {
