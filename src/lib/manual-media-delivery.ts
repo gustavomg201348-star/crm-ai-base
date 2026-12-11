@@ -16,7 +16,6 @@ import { conversationResponseInclude, mapConversationResponse } from "./conversa
 import { createOutboundOperationService } from "./outbound-operation.service";
 import { authenticateManualMediaStatus, manualMediaCallback, type ManualMediaStatusInput } from "./manual-media-receipt";
 import { nextDeliveryStatus } from "./delivery-status-policy";
-import { updateMessageDeliveryStatus } from "./message-delivery";
 import { authorityFingerprint } from "./conversation-authority-contract";
 
 export const MEDIA_UPLOAD_LEASE_MS = 180_000;
@@ -226,7 +225,19 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
               activeSlot: null, reservationToken: null, dispatchDeadline: null, resultFingerprint: fingerprint } });
           }
         }
-        if (current.status === "COMPLETED") return current;
+        if (current.status === "COMPLETED") {
+          if (!current.messageId) deny("MEDIA_SEND_UNCERTAIN");
+          // The immutable ledger binds this exact message to the verified channel, including legacy conversations.
+          const where = { id: current.messageId, conversationId: current.conversationId, direction: "outbound",
+            providerMessageId: evidence.providerMessageId, conversation: { contact: { companyId: current.companyId } } };
+          const message = await tx.message.findFirstOrThrow({ where, select: { status: true, readAt: true } });
+          const status = nextDeliveryStatus(message.status, evidence.status, message.readAt);
+          if (status !== message.status || evidence.status === "read" && !message.readAt) await tx.message.updateMany({
+            where: { ...where, status: message.status, readAt: message.readAt },
+            data: { status, ...(evidence.status === "read" && !message.readAt ? { readAt: new Date() } : {}) }
+          });
+          return current;
+        }
         const previous = current.lastErrorCode?.startsWith("META_RECEIPT_") ? current.lastErrorCode.slice(13).toLowerCase() : "sent";
         const status = nextDeliveryStatus(previous, evidence.status, null);
         return tx.manualMediaSendIntent.update({ where: { id: current.id }, data: {
@@ -235,8 +246,6 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       });
       if (!row) return false;
       await complete(row, null);
-      await updateMessageDeliveryStatus({ companyId: row.companyId, channelId: row.channelId,
-        providerMessageId: evidence.providerMessageId, status: evidence.status }, db);
       return true;
     },
     async send(input: ManualMediaInput) {

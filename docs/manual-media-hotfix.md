@@ -58,6 +58,12 @@ recorded as failed, not converted into a successful-delivery claim. Compact and
 legacy responses expose providerStatus so the UI can retain the failed attachment.
 No raw webhook bodies, recipient phone numbers or signatures are logged here.
 
+For completed media, status updates select the exact persisted message ID from
+the authenticated immutable intention, company and conversation. This also covers
+legacy conversations with null channelId without weakening the shared webhook
+delivery scope. A permanent counterexample reproduced sent instead of read before
+this scoped correction; the receipt must not be correlated by destination alone.
+
 No tables, columns, migrations, scheduler or new dispatcher are introduced.
 
 ## Operator interface
@@ -87,6 +93,14 @@ Permanent tests extend the existing CI suites, not parallel unexecuted files:
 
 These TS suites are already explicit steps in `.github/workflows/ci.yml`; no
 existing CI step, timeout, assertion or dataset is removed or relaxed.
+
+The first PR CI exposed a fixture-only lifecycle error: a never-settling fake
+transport had no referenced I/O handle, so Node could exit before the unreferenced
+AbortSignal timeout fired. A standalone Linux/Node 20 reproduction confirmed exit
+code 1 without active I/O and code 0 with simulated active I/O. The timeout test now
+keeps a simulated connection alive with teardown, still waits the original 15
+seconds, and additionally checks TimeoutError and elapsed time. No production
+timeout or retry policy changed; the old CI execution was not rerun.
 
 ## Limits and existing incident
 

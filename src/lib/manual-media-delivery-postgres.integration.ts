@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
-import { createManualMediaDelivery, ManualMediaDeliveryError, MEDIA_UPLOAD_REUSE_MS, type ManualMediaInput, type ManualMediaTransport } from "./manual-media-delivery";
+import { createManualMediaDelivery, ManualMediaDeliveryError, MEDIA_UPLOAD_REUSE_MS, MEDIA_DISPATCH_TIMEOUT_MS, type ManualMediaInput, type ManualMediaTransport } from "./manual-media-delivery";
 import { prisma as db } from "./db";
 import type { SessionUser } from "./auth";
 
@@ -160,10 +160,17 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
       assert.equal((await authorities.get(scope))!.state, "HUMAN_QUEUE");assert.equal((await authorities.get(scope))!.generation, generation);
       assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);assert.equal(f.count(), 1);
     });
-    await t.test("own transport deadline preserves UNKNOWN with no automatic retry", async () => {
-      const f = await fixture(), tr = transport();let sends = 0;
-      tr.fake.send = input => { sends++;return new Promise((_, reject) => input.signal!.addEventListener("abort", () => reject(input.signal!.reason), { once: true })); };
+    await t.test("own transport deadline preserves UNKNOWN with no automatic retry", async context => {
+      const f = await fixture(), tr = transport();let sends = 0, reason = "";
+      // A real provider socket keeps the event loop alive; AbortSignal.timeout intentionally does not.
+      const activeConnection = setInterval(() => {}, 1000);
+      context.after(() => clearInterval(activeConnection));
+      tr.fake.send = input => { sends++;return new Promise((_, reject) => input.signal!.addEventListener("abort", () => {
+        reason = input.signal!.reason.name;reject(input.signal!.reason);
+      }, { once: true })); };
+      const started = performance.now();
       await assert.rejects(createManualMediaDelivery(database, tr.fake).send(f.input), errorCode("MEDIA_SEND_UNCERTAIN"));
+      assert.equal(reason, "TimeoutError");assert(performance.now() - started >= MEDIA_DISPATCH_TIMEOUT_MS);
       assert.equal((await ledger(f.input)).status, "UNKNOWN");assert.equal(sends, 1);
       assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 0);
     });
@@ -183,6 +190,16 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
       assert.equal((await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } })).status, "read");
       assert.equal(await f.service.reconcileVerifiedStatus(f.proof("read", { providerMessageId: "wamid.different" })), false);
       assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);assert.equal(f.count(), 1);
+    });
+    await t.test("signed receipts update exact media history on legacy conversations without channelId", async () => {
+      const f = await unknownFixture();
+      await db.conversation.update({ where: { id: f.c.id }, data: { channelId: null, channel: "whatsapp" } });
+      await f.service.reconcileVerifiedStatus(f.proof("sent"));
+      await f.service.reconcileVerifiedStatus(f.proof("read"));
+      await f.service.reconcileVerifiedStatus(f.proof("failed"));
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } });
+      assert.equal(message.status, "read");assert(message.readAt);assert.equal(f.count(), 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
     });
     await t.test("webhook before HTTP receipt persistence wins safely without a second dispatch", async () => {
       const f = await fixture(), secret = "synthetic-race-secret", tr = transport(), service = createManualMediaDelivery(database, tr.fake);
