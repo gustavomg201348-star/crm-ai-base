@@ -1,0 +1,58 @@
+{
+  "scenario": "Original 3000 recipients, single campaign, independent PrismaClient per repetition; original service timeout/maxWait unchanged. Final suite ran alongside isolated regression tests, not part of the quiet benchmark quantiles.",
+  "samples": [
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 1,
+      "elapsedMs": 324.1297999999988
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 2,
+      "elapsedMs": 330.58860000000095
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 3,
+      "elapsedMs": 294.4586999999992
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 4,
+      "elapsedMs": 787.1324000000004
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 5,
+      "elapsedMs": 595.1486000000004
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 6,
+      "elapsedMs": 459.0930000000026
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 7,
+      "elapsedMs": 326.2433999999994
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 8,
+      "elapsedMs": 299.0121999999974
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 9,
+      "elapsedMs": 287.27070000000094
+    },
+    {
+      "event": "campaign_analytics_3000_regression",
+      "iteration": 10,
+      "elapsedMs": 326.4282999999996
+    }
+  ],
+  "medianMs": 326.2433999999994,
+  "p95Ms": 787.1324000000004,
+  "maxMs": 787.1324000000004
+}

@@ -359,6 +359,7 @@ async function main() {
     assert.equal(a.metrics.textRespondents, 1);
     assert.equal(a.metrics.interactedRecipients, 1);
     assert.equal(a.buttons?.length, 2);
+    assert.equal(a.logs?.[0].lastButton, "Verificar");
   });
   test("09 actual authenticated webhook replay is idempotent analytically", async () => {
     const f = await fixture(),
