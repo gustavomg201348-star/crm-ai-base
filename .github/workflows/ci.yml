@@ -643,6 +643,15 @@ jobs:
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
 
+      - name: Validate analytics equivalence, repeated volume and concurrent snapshots
+        run: |
+          echo 'CREATE DATABASE qevora_analytics_stability_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_analytics_stability_test?schema=public
+          export AUTH_SECRET=synthetic-analytics-ci
+          export CAMPAIGN_ANALYTICS_BENCHMARK=synthetic-only
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/campaign-analytics-stability-postgres.integration.ts
+
       - name: Validate automation monitoring, non-mutating navigation and integration security
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/automation-monitor-postgres.integration.ts
         env:
