@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PrismaClient } from "@prisma/client";
 import { NextRequest } from "next/server";
-import { createManualMediaDelivery, ManualMediaDeliveryError, MEDIA_UPLOAD_REUSE_MS, type ManualMediaInput, type ManualMediaTransport } from "./manual-media-delivery";
+import { createManualMediaDelivery, ManualMediaDeliveryError, MEDIA_UPLOAD_REUSE_MS, MEDIA_DISPATCH_TIMEOUT_MS, type ManualMediaInput, type ManualMediaTransport } from "./manual-media-delivery";
 import { prisma as db } from "./db";
 import type { SessionUser } from "./auth";
 
@@ -43,10 +43,76 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
     };
     return { fake, counts: () => ({ uploads, sends }) };
   }
+  async function enableNative(f: Awaited<ReturnType<typeof fixture>>) {
+    await db.conversation.update({ where: { id: f.c.id }, data: { agentId: f.user.id } });
+    const flow = await db.chatbotFlow.create({ data: { companyId: f.company.id, name: "Synthetic native receipt" } });
+    const version = await db.chatbotFlowVersion.create({ data: { companyId: f.company.id, flowId: flow.id, number: 1, definition: "{}" } });
+    await db.chatbotSession.create({ data: { companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id, contactId: f.contact.id,
+      flowId: flow.id, flowVersionId: version.id, currentStepId: "done", status: "CLOSED", authority: "HUMAN", runtimeActorId: f.user.id, expiresAt: new Date(), endedAt: new Date() } });
+    const { createConversationAuthorityService } = await import("./conversation-authority.service");
+    await createConversationAuthorityService({ db, provider: "postgresql" }).initialize({ companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id,
+      actorUserId: f.user.id, state: "HUMAN", ownerUserId: f.user.id, logicalKey: randomUUID(), reason: "SYNTHETIC_RECEIPT" });
+  }
   const database = { db, provider: "postgresql" as const }, oldFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw Error("REAL_NETWORK_FORBIDDEN"); };
   const ledger = (input: ManualMediaInput) => db.manualMediaSendIntent.findUniqueOrThrow({ where: { companyId_intentId: { companyId: input.session.companyId, intentId: input.intentId as string } } });
   try {
+    for (const role of ["ADMIN", "AGENT"] as const) await t.test("live completion preserves the authorized legacy assignment and opening: " + role, async () => {
+      const f = await fixture(), tr = transport();
+      await db.user.update({ where: { id: f.user.id }, data: { role } });
+      await createManualMediaDelivery(database, tr.fake).send({ ...f.input, session: { ...f.user, role } as SessionUser });
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.agentId, f.user.id);
+      assert.equal(c.status, "OPEN");
+      assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
+    });
+    await t.test("unrelated channel/contact telemetry cannot suppress a still-authorized live assignment", async () => {
+      const f = await fixture(), tr = transport({ send: async () => {
+        await peer.channel.update({ where: { id: f.channel.id }, data: { lastWebhookReceivedAt: new Date() } });
+        await peer.contact.update({ where: { id: f.contact.id }, data: { lastMessage: "Synthetic other-channel preview" } });
+      } });
+      await createManualMediaDelivery(database, tr.fake).send(f.input);
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.agentId, f.user.id);assert.equal(c.status, "OPEN");
+      assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
+    });
+    for (const change of ["transfer", "unassign", "pending-ABA", "assignment-ABA", "close", "password", "role", "authority", "channel-binding", "contact-binding", "cancel", "session"] as const) {
+      await t.test("live receipt cannot undo post-dispatch " + change, async () => {
+        const f = await fixture(), entered = barrier(), release = barrier(), abort = new AbortController();
+        const { assignConversationToUser, unassignConversation } = await import("./lead-assignment");
+        const successor = await db.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic successor", email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+        const tr = transport({ send: async () => { entered.resolve();await release.promise; } });
+        let authorized = true;
+        const pending = createManualMediaDelivery(database, tr.fake).send({ ...f.input, signal: abort.signal, authorize: async () => authorized });
+        // Admission commits without awaiting the simulated provider; the next write
+        // must acquire the real Conversation lock before the receipt is released.
+        const settled = Promise.allSettled([pending]);
+        await entered.promise;
+        if (change === "transfer" || change === "assignment-ABA") await assignConversationToUser({ companyId: f.company.id, conversationId: f.c.id, assignedToUserId: successor.id, assignedByUserId: f.user.id, force: true });
+        if (change === "unassign" || change === "assignment-ABA") await unassignConversation({ companyId: f.company.id, conversationId: f.c.id, assignedByUserId: f.user.id });
+        if (change === "pending-ABA") {
+          await peer.conversation.update({ where: { id: f.c.id }, data: { status: "OPEN", updatedAt: f.c.updatedAt } });
+          await peer.conversation.update({ where: { id: f.c.id }, data: { status: "PENDING", updatedAt: f.c.updatedAt } });
+        }
+        if (change === "close") { const { updateConversationStatus } = await import("./conversation-status.service");await updateConversationStatus({ db: peer, provider: "postgresql" }, { companyId: f.company.id, conversationId: f.c.id, actorUserId: f.user.id, status: "RESOLVED" }); }
+        if (change === "password") await peer.user.update({ where: { id: f.user.id }, data: { passwordHash: "synthetic-revoked" } });
+        if (change === "role") await peer.user.update({ where: { id: f.user.id }, data: { role: "AGENT" } });
+        if (change === "channel-binding") await peer.channel.update({ where: { id: f.channel.id }, data: { accessToken: "synthetic-rotated" } });
+        if (change === "contact-binding") await peer.contact.update({ where: { id: f.contact.id }, data: { phone: "5548999999999" } });
+        if (change === "authority") { const { createConversationAuthorityService } = await import("./conversation-authority.service");await createConversationAuthorityService({ db: peer, provider: "postgresql" }).initialize({ companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id, actorUserId: f.user.id, state: "HUMAN_QUEUE", logicalKey: randomUUID(), reason: "SYNTHETIC_POST_DISPATCH" }); }
+        if (change === "cancel") abort.abort();
+        if (change === "session") authorized = false;
+        const before = await peer.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+        release.resolve();await settled;
+        const after = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+        assert.equal(after.agentId, before.agentId);assert.equal(after.status, before.status);
+        assert.equal(after.updatedAt.getTime(), before.updatedAt.getTime());
+        assert.equal(after.lastMessageAt?.getTime(), before.lastMessageAt?.getTime());
+        assert.equal((await ledger(f.input)).status, "COMPLETED");
+        assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+        assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
+      });
+    }
     for (const [mimeType, fileName, recordedAudio] of [["image/jpeg", "image.jpg", false], ["video/mp4", "video.mp4", false], ["application/pdf", "file.pdf", false],
       ["audio/mpeg", "audio.mp3", false], ["audio/webm", "recording.webm", true]] as const) await t.test("normal/replay/reconcile " + mimeType, async () => {
       const f = await fixture(), tr = transport(), service = createManualMediaDelivery(database, tr.fake);
@@ -62,7 +128,211 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
       assert.equal((await ledger(f.input)).status, "ACCEPTED");
       await service.send({ ...f.input, file: undefined, reconcileOnly: true });
       assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.agentId, null);assert.equal(c.status, "PENDING");
     });
+    for (const moment of ["during", "after-acceptance"] as const) await t.test("HTTP cancellation " + moment + " dispatch retains receipt and one Message", async () => {
+      const f = await fixture(), abort = new AbortController(), entered = barrier(), release = barrier(), tr = transport();
+      const original = tr.fake.send;
+      tr.fake.send = async input => {
+        assert.notEqual(input.signal, abort.signal);entered.resolve();
+        if (moment === "during") await release.promise;
+        abort.abort();assert.equal(input.signal?.aborted, false);
+        return original(input);
+      };
+      const pending = createManualMediaDelivery(database, tr.fake).send({ ...f.input, signal: abort.signal });
+      await entered.promise;abort.abort();release.resolve();
+      assert.equal((await pending).delivery.state, "COMPLETED");
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+      assert.deepEqual(tr.counts(), { uploads: 1, sends: 1 });
+    });
+    await t.test("accepted receipt records history after transfer without exposing it to the former AGENT", async () => {
+      const f = await fixture();
+      await db.user.update({ where: { id: f.user.id }, data: { role: "AGENT" } });
+      await db.conversation.update({ where: { id: f.c.id }, data: { agentId: f.user.id } });
+      const successor = await db.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic successor", email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });
+      const tr = transport({ send: async () => { await db.conversation.update({ where: { id: f.c.id }, data: { agentId: successor.id } }); } });
+      await assert.rejects(createManualMediaDelivery(database, tr.fake).send({ ...f.input, session: { ...f.user, role: "AGENT" } as SessionUser }));
+      assert.equal((await ledger(f.input)).status, "COMPLETED");
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+      assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } })).agentId, successor.id);
+      assert.equal(tr.counts().sends, 1);
+    });
+
+    const unknownFixture = async (native = false) => {
+      const f = await fixture(), secret = "synthetic-media-webhook-secret", tr = transport();
+      await db.channel.update({ where: { id: f.channel.id }, data: { appSecret: secret } });
+      if (native) await enableNative(f);
+      let opaque = "", sends = 0;
+      tr.fake.send = async input => { sends++;opaque = input.opaqueCallbackData!;throw Error("SYNTHETIC_LOST_RESPONSE"); };
+      const service = createManualMediaDelivery(database, tr.fake);
+      await assert.rejects(service.send(f.input), errorCode("MEDIA_SEND_UNCERTAIN"));
+      const providerMessageId = "wamid.synthetic-" + randomUUID();
+      function proof(status = "read", patch: { opaque?: string; recipient?: string; providerMessageId?: string; secret?: string; phoneNumberId?: string } = {}) {
+        const phoneNumberId = patch.phoneNumberId ?? f.channel.phoneNumberId!;
+        const rawBody = JSON.stringify({ object: "whatsapp_business_account", entry: [{ changes: [{ value: {
+          metadata: { phone_number_id: phoneNumberId }, statuses: [{ id: patch.providerMessageId ?? providerMessageId,
+            status, recipient_id: patch.recipient ?? f.contact.phone, biz_opaque_callback_data: patch.opaque ?? opaque }]
+        } }] }] });
+        return { rawBody, signature: "sha256=" + createHmac("sha256", patch.secret ?? secret).update(rawBody).digest("hex"),
+          phoneNumberId, providerMessageId: patch.providerMessageId ?? providerMessageId, opaque: patch.opaque ?? opaque, status };
+      }
+      return { ...f, service, proof, count: () => sends };
+    };
+    for (const status of ["delivered", "failed"]) await t.test("historical " + status + " receipt cannot reopen a later pending conversation", async () => {
+      const f = await unknownFixture();
+      await peer.conversation.update({ where: { id: f.c.id }, data: { status: "OPEN" } });
+      await peer.conversation.update({ where: { id: f.c.id }, data: { status: "PENDING" } });
+      assert.equal(await f.service.reconcileVerifiedStatus(f.proof(status)), true);
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.status, "PENDING");assert.equal(c.agentId, null);
+      assert.equal(await db.message.count({ where: { conversationId: c.id, status } }), 1);
+      assert.equal(f.count(), 1);
+    });
+    await t.test("signed late webhook recovers UNKNOWN, survives duplicates/out-of-order and preserves transferred owner", async () => {
+      const f = await unknownFixture(), other = await fixture();
+      await db.conversation.update({ where: { id: f.c.id }, data: { status: "RESOLVED", unreadCount: 7 } });
+      await Promise.all([f.service.reconcileVerifiedStatus(f.proof()), f.service.reconcileVerifiedStatus(f.proof())]);
+      assert.equal(await f.service.reconcileVerifiedStatus(f.proof("sent")), true);
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } });
+      assert.equal(message.status, "read");assert(message.readAt);assert.equal(f.count(), 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.status, "RESOLVED");assert.equal(c.unreadCount, 7);assert.equal(c.agentId, null);
+      assert.equal(await f.service.reconcileVerifiedStatus(f.proof("read", { phoneNumberId: other.channel.phoneNumberId! })), false);
+      assert.equal((await ledger(f.input)).status, "COMPLETED");
+    });
+    await t.test("invalid signature/token/recipient/message binding cannot recover UNKNOWN", async () => {
+      const f = await unknownFixture();
+      for (const patch of [{ secret: "synthetic-wrong" }, { recipient: "5548999999999" }, { opaque: "qevora-media-v1:missing:" + randomUUID() }, { providerMessageId: "not-a-wamid" }]) {
+        assert.equal(await f.service.reconcileVerifiedStatus(f.proof("read", patch)), false);
+      }
+      const valid = f.proof();assert.equal(await f.service.reconcileVerifiedStatus({ ...valid, status: "delivered" }), false);
+      assert.equal((await ledger(f.input)).status, "UNKNOWN");assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 0);
+      assert.equal(f.count(), 1);
+    });
+    await t.test("native UNKNOWN releases its slot only with audited authentic proof, without restoring old authority", async () => {
+      const f = await unknownFixture(true);
+      const op = await db.outboundOperation.findFirstOrThrow({ where: { conversationId: f.c.id } });
+      assert.equal(op.status, "UNKNOWN");assert(op.activeSlot);
+      const scope = { companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id };
+      const { createConversationAuthorityService } = await import("./conversation-authority.service");
+      const authorities = createConversationAuthorityService(database), before = await authorities.get(scope);
+      await authorities.transition({ ...scope, actorUserId: f.user.id, state: "HUMAN_QUEUE", ownerUserId: null,
+        expectedGeneration: before!.generation, logicalKey: randomUUID(), reason: "SYNTHETIC_LATE_RECEIPT" });
+      const generation = (await authorities.get(scope))!.generation;
+      await db.user.update({ where: { id: f.user.id }, data: { role: "AGENT" } });
+      await f.service.reconcileVerifiedStatus(f.proof());
+      const after = await db.outboundOperation.findUniqueOrThrow({ where: { id: op.id } });
+      assert.equal(after.status, "SENT");assert.equal(after.activeSlot, null);
+      assert.equal(await db.authorityEvent.count({ where: { operationId: op.id, kind: "RECONCILE_UNKNOWN" } }), 1);
+      assert.equal((await authorities.get(scope))!.state, "HUMAN_QUEUE");assert.equal((await authorities.get(scope))!.generation, generation);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);assert.equal(f.count(), 1);
+    });
+    await t.test("own transport deadline preserves UNKNOWN with no automatic retry", async context => {
+      const f = await fixture(), tr = transport();let sends = 0, reason = "";
+      // A real provider socket keeps the event loop alive; AbortSignal.timeout intentionally does not.
+      const activeConnection = setInterval(() => {}, 1000);
+      context.after(() => clearInterval(activeConnection));
+      tr.fake.send = input => { sends++;return new Promise((_, reject) => input.signal!.addEventListener("abort", () => {
+        reason = input.signal!.reason.name;reject(input.signal!.reason);
+      }, { once: true })); };
+      const started = performance.now();
+      await assert.rejects(createManualMediaDelivery(database, tr.fake).send(f.input), errorCode("MEDIA_SEND_UNCERTAIN"));
+      assert.equal(reason, "TimeoutError");assert(performance.now() - started >= MEDIA_DISPATCH_TIMEOUT_MS);
+      assert.equal((await ledger(f.input)).status, "UNKNOWN");assert.equal(sends, 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 0);
+    });
+    await t.test("receipt is durable when history fails; later verified replay persists exactly once", async () => {
+      const f = await unknownFixture();failMessage = f.c.id;
+      try { await assert.rejects(f.service.reconcileVerifiedStatus(f.proof("delivered"))); } finally { failMessage = null; }
+      assert.equal((await ledger(f.input)).status, "ACCEPTED");assert((await ledger(f.input)).providerMessageId);
+      await f.service.reconcileVerifiedStatus(f.proof("delivered"));
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);assert.equal(f.count(), 1);
+    });
+    await t.test("failed receipt is a failed history entry, never delivered; stronger late evidence cannot be downgraded", async () => {
+      const f = await unknownFixture();
+      await f.service.reconcileVerifiedStatus(f.proof("failed"));
+      assert.equal((await f.service.send({ ...f.input, file: undefined, reconcileOnly: true })).delivery.providerStatus, "failed");
+      await f.service.reconcileVerifiedStatus(f.proof("read"));
+      await f.service.reconcileVerifiedStatus(f.proof("sent"));
+      assert.equal((await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } })).status, "read");
+      assert.equal(await f.service.reconcileVerifiedStatus(f.proof("read", { providerMessageId: "wamid.different" })), false);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);assert.equal(f.count(), 1);
+    });
+    await t.test("signed receipts update exact media history on legacy conversations without channelId", async () => {
+      const f = await unknownFixture();
+      await db.conversation.update({ where: { id: f.c.id }, data: { channelId: null, channel: "whatsapp" } });
+      await f.service.reconcileVerifiedStatus(f.proof("sent"));
+      await f.service.reconcileVerifiedStatus(f.proof("read"));
+      await f.service.reconcileVerifiedStatus(f.proof("failed"));
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } });
+      assert.equal(message.status, "read");assert(message.readAt);assert.equal(f.count(), 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+    });
+    await t.test("webhook before HTTP receipt persistence wins safely without a second dispatch", async () => {
+      const f = await fixture(), secret = "synthetic-race-secret", tr = transport(), service = createManualMediaDelivery(database, tr.fake);
+      await db.channel.update({ where: { id: f.channel.id }, data: { appSecret: secret } });
+      let sends = 0;
+      tr.fake.send = async input => {
+        sends++;const providerMessageId = "wamid.synthetic-" + randomUUID();
+        const rawBody = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: f.channel.phoneNumberId },
+          statuses: [{ id: providerMessageId, status: "delivered", recipient_id: f.contact.phone, biz_opaque_callback_data: input.opaqueCallbackData }] } }] }] });
+        assert.equal(await service.reconcileVerifiedStatus({ rawBody, signature: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"),
+          phoneNumberId: f.channel.phoneNumberId!, providerMessageId, opaque: input.opaqueCallbackData!, status: "delivered" }), true);
+        return { messages: [{ id: providerMessageId }] };
+      };
+      await service.send(f.input);assert.equal(sends, 1);
+      assert.equal(await db.message.count({ where: { conversationId: f.c.id } }), 1);
+      assert.equal((await db.message.findFirstOrThrow({ where: { conversationId: f.c.id } })).status, "delivered");
+      const c = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+      assert.equal(c.agentId, f.user.id);assert.equal(c.status, "OPEN");
+    });
+    for (const order of ["HTTP-first", "webhook-first", "HTTP-lost", "close", "transfer", "unassign", "failed"] as const) {
+      await t.test("native HTTP/webhook/finish reconciliation remains causal: " + order, async () => {
+        const f = await fixture();await enableNative(f);
+        const secret = "synthetic-native-race-secret", entered = barrier(), release = barrier();
+        await db.channel.update({ where: { id: f.channel.id }, data: { appSecret: secret } });
+        const tr = transport(), service = createManualMediaDelivery(database, tr.fake);
+        const remote = createManualMediaDelivery({ db: peer, provider: "postgresql" }, tr.fake);
+        const providerMessageId = "wamid.synthetic-" + randomUUID();let opaque = "", sends = 0;
+        function proof() {
+          const status = order === "failed" ? "failed" : "delivered";
+          const rawBody = JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: f.channel.phoneNumberId }, statuses: [{ id: providerMessageId, status, recipient_id: f.contact.phone, biz_opaque_callback_data: opaque }] } }] }] });
+          return { rawBody, signature: "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex"), phoneNumberId: f.channel.phoneNumberId!, providerMessageId, opaque, status };
+        }
+        tr.fake.send = async input => {
+          sends++;opaque = input.opaqueCallbackData!;entered.resolve();await release.promise;
+          if (order === "HTTP-lost") throw Error("SYNTHETIC_LOST_AFTER_VERIFIED_RECEIPT");
+          return { messages: [{ id: providerMessageId }] };
+        };
+        const pending = service.send(f.input), settled = Promise.allSettled([pending]);
+        await entered.promise;
+        const native = await peer.outboundOperation.findFirstOrThrow({ where: { conversationId: f.c.id } });
+        assert.equal(native.status, "DISPATCHING");assert(native.reservationToken);
+        if (order === "close") { const { updateConversationStatus } = await import("./conversation-status.service");await updateConversationStatus({ db: peer, provider: "postgresql" }, { companyId: f.company.id, conversationId: f.c.id, actorUserId: f.user.id, status: "RESOLVED" }); }
+        if (order === "transfer") { const { assignConversationToUser } = await import("./lead-assignment");const other = await peer.user.create({ data: { companyId: f.company.id, name: "Synthetic next", role: "AGENT", email: randomUUID() + "@invalid.test", passwordHash: "synthetic" } });await assignConversationToUser({ companyId: f.company.id, conversationId: f.c.id, assignedToUserId: other.id, assignedByUserId: f.user.id, force: true }); }
+        if (order === "unassign") { const { unassignConversation } = await import("./lead-assignment");await unassignConversation({ companyId: f.company.id, conversationId: f.c.id, assignedByUserId: f.user.id }); }
+        const before = await peer.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+        const authority = await peer.conversationAuthority.findUniqueOrThrow({ where: { conversationId: f.c.id } });
+        if (order !== "HTTP-first") await Promise.all([remote.reconcileVerifiedStatus(proof()), service.reconcileVerifiedStatus(proof())]);
+        release.resolve();const result = (await settled)[0];
+        assert.equal(result.status, "fulfilled");
+        if (order === "HTTP-first") await Promise.all([remote.reconcileVerifiedStatus(proof()), service.reconcileVerifiedStatus(proof())]);
+        const { authorityFingerprint } = await import("./conversation-authority-contract");
+        const op = await db.outboundOperation.findUniqueOrThrow({ where: { id: native.id } });
+        assert.equal(op.resultFingerprint, authorityFingerprint({ status: "SENT", providerMessageId, token: native.reservationToken }));
+        assert.equal(op.status, "SENT");assert.equal(op.activeSlot, null);
+        const afterAuthority = await db.conversationAuthority.findUniqueOrThrow({ where: { id: authority.id } });
+        assert.equal(afterAuthority.generation, authority.generation);assert.equal(afterAuthority.state, authority.state);assert.equal(afterAuthority.ownerUserId, authority.ownerUserId);
+        const after = await db.conversation.findUniqueOrThrow({ where: { id: f.c.id } });
+        assert.equal(after.agentId, before.agentId);
+        assert.equal(after.status, ["HTTP-first", "webhook-first", "HTTP-lost"].includes(order) ? "OPEN" : before.status);
+        assert.equal(await db.message.count({ where: { conversationId: f.c.id, providerMessageId, status: order === "failed" ? "failed" : "delivered" } }), 1);
+        assert.equal(await db.contactActivity.count({ where: { contactId: f.contact.id, type: "MESSAGE_SENT" } }), 1);
+        assert.equal((await ledger(f.input)).status, "COMPLETED");assert.equal(sends, 1);
+      });
+    }
     await t.test("independent concurrent callers share one upload and one dispatch", async () => {
       const f = await fixture(), entered = barrier(), release = barrier(), tr = transport({ upload: async () => { entered.resolve();await release.promise; } });
       const first = createManualMediaDelivery(database, tr.fake).send(f.input);await entered.promise;

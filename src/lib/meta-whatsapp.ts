@@ -466,7 +466,8 @@ export async function sendMetaMediaMessage({
   caption,
   fileName,
   contextMessageId,
-  signal
+  signal,
+  opaqueCallbackData
 }: {
   phoneNumberId: string;
   accessToken: string;
@@ -477,6 +478,7 @@ export async function sendMetaMediaMessage({
   fileName?: string;
   contextMessageId?: string | null;
   signal?: AbortSignal;
+  opaqueCallbackData?: string;
 }) {
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const mediaPayload =
@@ -500,6 +502,7 @@ export async function sendMetaMediaMessage({
         to,
         type: mediaType,
         [mediaType]: mediaPayload,
+        ...(opaqueCallbackData ? { biz_opaque_callback_data: opaqueCallbackData } : {}),
         ...(contextMessageId ? { context: { message_id: contextMessageId } } : {})
       })
     }
