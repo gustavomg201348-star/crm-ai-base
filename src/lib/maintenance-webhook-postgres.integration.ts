@@ -81,7 +81,7 @@ test("maintenance preserves signed identifiers, retries, receipts and protected 
     const envelope = ({ ids = [], statuses = [] as { id: string; status: string; recipient_id: string }[], phoneId = source.phoneNumberId }:
       { ids?: string[]; statuses?: { id: string; status: string; recipient_id: string }[]; phoneId?: string | null }) =>
       JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: phoneId },
-        messages: ids.map(id => ({ id, from: phone, timestamp: String(1792238400 - ids.indexOf(id)),
+        messages: ids.map(id => ({ id, from: phone, timestamp: String(1792238400 - Number.parseInt(id.slice(-4), 16)),
           type: "text", text: { body: id } })), statuses } }] }] });
     const inbound = (id: string) => envelope({ ids: [id] });
     const ids = Array.from({ length: 7 }, () => "wamid." + randomUUID());
