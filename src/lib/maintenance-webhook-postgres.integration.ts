@@ -8,6 +8,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { PrismaClient } from "@prisma/client";
 import { assertMaintenanceTestDatabase } from "../../scripts/maintenance-webhook-fixture";
 import { readMaintenanceDrain } from "./maintenance-drain";
+import { processCampaign } from "./campaigns";
+import { createManualTextDelivery } from "./manual-text-delivery";
+import { createManualMediaDelivery } from "./manual-media-delivery";
+import { maybeSendAutomaticAiReply } from "./ai-attendant.service";
 
 assertMaintenanceTestDatabase();
 const db = new PrismaClient();
@@ -78,6 +82,18 @@ test("maintenance preserves signed identifiers, retries, receipts and protected 
       db.campaignRecipient.findMany({ where: { campaign: { companyId: company.id } }, orderBy: { id: "asc" } }),
     ]);
     const protectedBefore = await inventory();
+    const database = { db, provider: "postgresql" as const };
+    const session = { id: actor.id, companyId: company.id, name: actor.name, email: actor.email, role: "ADMIN" as const };
+    const input = { session, conversationId: conversation.id, intentId: randomUUID() };
+    const forbidden = { name: "MaintenanceModeError", message: "MAINTENANCE_MODE" };
+    await Promise.all([
+      assert.rejects(processCampaign(protectedBefore[2][0].campaignId), forbidden),
+      assert.rejects(createManualTextDelivery(database).send({ ...input, channelId: source.id, body: "Synthetic" }), forbidden),
+      assert.rejects(createManualMediaDelivery(database).send({ ...input, file: {
+        fileName: "fixture.png", mimeType: "image/png", bytes: Buffer.from("synthetic fixture"),
+      } }), forbidden),
+      maybeSendAutomaticAiReply({ companyId: company.id, conversationId: conversation.id }).then(value => assert.equal(value, null)),
+    ]);
     const envelope = ({ ids = [], statuses = [] as { id: string; status: string; recipient_id: string }[], phoneId = source.phoneNumberId }:
       { ids?: string[]; statuses?: { id: string; status: string; recipient_id: string }[]; phoneId?: string | null }) =>
       JSON.stringify({ entry: [{ changes: [{ value: { metadata: { phone_number_id: phoneId },
@@ -166,7 +182,7 @@ test("maintenance preserves signed identifiers, retries, receipts and protected 
         "genericChatbotCommercialEnabled" AS enabled,
         (SELECT count(*) FROM "ChatbotActivationControl" WHERE enabled) AS armed
         FROM "Company" WHERE id=${company.id}`;
-      assert.deepEqual(state, { applied: 1n, enabled: false, armed: 0n });
+      assert.deepEqual(state, { applied: BigInt(1), enabled: false, armed: BigInt(0) });
     } else {
       assert.equal(await request(workers[0], inbound(ids[5])), 200);
     }
