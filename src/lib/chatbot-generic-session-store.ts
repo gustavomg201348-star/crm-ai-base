@@ -15,6 +15,7 @@ import { conversationAuthorityTransactionCore } from "./conversation-authority.s
 import { lockCltCompanyGate } from "./chatbot-clt-company-control";
 import type { resolveCommercialChatbotAdmission } from "./chatbot-generic-commercial-admission";
 import type { AuthenticatedSandboxReceipt, SandboxReceiptVerifier } from "./chatbot-sandbox-receipt";
+import { readActivationAuthorization, sessionActivationAllowed } from "./chatbot-activation-policy";
 
 const sandboxAdapter = "GENERIC_ISOLATED_V1";
 const sandboxOrigin = "CHATBOT_GENERIC";
@@ -58,6 +59,8 @@ export async function matchesCommercialHandoff(tx: AuthorityTx, event: ChatbotEv
   const { companyId, channelId, sessionId } = event;
   const { conversationId, generation } = authority;
   if (authority.state !== "HUMAN_QUEUE" || authority.ownerUserId || hash(event.payload) !== event.fingerprint) return false;
+  const session = await tx.chatbotSession.findFirst({ where: { id: sessionId, companyId, channelId, conversationId } });
+  if (!session || !await sessionActivationAllowed(tx, "postgresql", session)) return false;
   const intent = JSON.parse(event.payload) as {
     conversationId: string; sequenceId: string; turnEventId: string; releaseEventId: string; generation: string;
   } | null;
@@ -121,6 +124,8 @@ function createChatbotSessionStore(database: AuthorityDatabase,
       enabled = globalEnabled && company?.genericChatbotCommercialEnabled === true && Boolean(authorizedBy &&
         await tx.user.findFirst({ where: { companyId: scope.companyId, id: authorizedBy, role: "ADMIN" }, select: { id: true } }));
       commercialAuthorizedAt = company?.genericChatbotCommercialAuthorizedAt ?? null;
+      const session = await tx.chatbotSession.findFirst({ where: { ...scopeWhere(scope), runtimeAdapter: adapter } });
+      if (session) enabled = enabled && await sessionActivationAllowed(tx, database.provider, session);
       await tx.$queryRaw(Prisma.sql`SELECT id FROM "Channel"
         WHERE id=${scope.channelId} AND "companyId"=${scope.companyId} AND provider='meta' FOR SHARE`);
     } else if (sandbox) {
@@ -392,6 +397,11 @@ function createChatbotSessionStore(database: AuthorityDatabase,
       const key = ledgerScope(scope);
       // Same company -> conversation -> authority lock order used by dispatch and takeover.
       await lockCltCompanyGate(tx, database.provider, scope.companyId);
+      const approval = await tx.chatbotTriggerBindingEvent.findFirst({ where: {
+        companyId: scope.companyId, id: admission.bindingEventId, flowId: scope.flowId } });
+      requireState(approval && (await readActivationAuthorization(tx, database.provider, {
+        companyId: scope.companyId, flowId: scope.flowId, bindingId: approval.bindingId,
+        bindingEventId: approval.id }, admission.activationEventId)).allowed, "SESSION_NOT_ELIGIBLE");
       await storage.lockConversation(tx, scope.companyId, scope.conversationId);
       const intent = { ...key, actorUserId: admission.actorUserId, reason: "GENERIC_COMMERCIAL_ADMISSION",
         logicalKey: "generic:admit:" + hash(admission.inboundEventId) };
@@ -424,7 +434,8 @@ function createChatbotSessionStore(database: AuthorityDatabase,
         activeConversationId: scope.conversationId, semanticRevision: 0, currentStepId: version.definition.entryStepId,
         runtimeState: canonicalChatbotValue(initial), expiresAt: admission.expiresAt, campaignId: admission.campaignId,
         campaignRecipientId: admission.campaignRecipientId, commercialBindingEventId: admission.bindingEventId,
-        commercialInboundEventId: admission.inboundEventId, commercialAuthorizedAt: admission.authorizedAt } });
+        commercialInboundEventId: admission.inboundEventId, commercialAuthorizedAt: admission.authorizedAt,
+        commercialActivationEventId: admission.activationEventId } });
       const admitted = await authorityCore.admitCommercialChatbot({ ...intent, expectedGeneration: generation, sessionId: scope.sessionId })(tx);
       await tx.chatbotSession.update({ where: { id: scope.sessionId },
         data: { runtimeState: canonicalChatbotValue({ ...initial, generation: admitted.toGeneration.toString() }) } });
@@ -726,4 +737,16 @@ export function createIsolatedChatbotSessionStore(database: AuthorityDatabase,
 
 export function createCommercialChatbotSessionStore(database: AuthorityDatabase) {
   return createChatbotSessionStore(database, { commercial: true });
+}
+
+// Administrative cleanup has no receipt capability and cannot dispatch or authenticate outcomes.
+export async function closeDisabledIsolatedSession(database: AuthorityDatabase, session: ChatbotSession, actorUserId: string) {
+  const deniedReceipts: SandboxReceiptVerifier = {
+    authenticate() { throw new ChatbotError("ADMINISTRATIVE_CLEANUP_ONLY"); },
+    read() { throw new ChatbotError("ADMINISTRATIVE_CLEANUP_ONLY"); }
+  };
+  const store = createChatbotSessionStore(database, checkpoint(session).sharedAuthority ?
+    { actorUserId, receipts: deniedReceipts } : undefined);
+  await store.close({ companyId: session.companyId, channelId: session.channelId, conversationId: session.conversationId,
+    contactId: session.contactId, flowId: session.flowId, flowVersionId: session.flowVersionId, sessionId: session.id }, session.revision);
 }
