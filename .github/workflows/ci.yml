@@ -68,6 +68,14 @@ jobs:
       - name: Validate OpenCredit single-job pilot guard
         run: node --import tsx --test scripts/run-opencredit-materialization.test.ts
 
+      - name: Validate message history on synthetic temporary SQLite
+        run: |
+          export TMPDIR="${RUNNER_TEMP}"
+          export DATABASE_URL="file:${RUNNER_TEMP}/qevora_message_history_test.db"
+          touch "${RUNNER_TEMP}/qevora_message_history_test.db"
+          npx prisma db push --skip-generate
+          MESSAGE_HISTORY_SQLITE_TEST=1 node --unhandled-rejections=strict --import tsx --test src/lib/message-history-sqlite.integration.ts
+
       - name: Validate OpenCredit controlled worker rollout
         run: node --unhandled-rejections=strict --import tsx --test scripts/opencredit-server-bootstrap.test.ts src/instrumentation.test.ts src/lib/opencredit-materialization-worker.test.ts
 
@@ -79,6 +87,15 @@ jobs:
 
       - name: Validate conversation cursor API, list state and cards
         run: node --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/conversation-list.test.ts src/lib/conversation-list-pagination.test.ts src/app/components/conversations/ConversationList.test.ts src/lib/conversation-access-control.test.ts
+
+      - name: Validate strict scoped message history cursors
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts
+
+      - name: Validate separate durable media intentions without changing text intentions
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts
+
+      - name: Validate compact attendance mutation contracts, compatibility and ordering
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/attendance-mutation.test.ts
 
       - name: Validate OpenCredit durable rollout admin and budget unit tests
         run: node --unhandled-rejections=strict --import tsx --test src/lib/opencredit-materialization-rollout-budget.test.ts
@@ -214,6 +231,9 @@ jobs:
 
       - name: Validate passive OpenCredit consumer authorization evidence
         run: npx --yes tsx@4.20.6 --test src/lib/opencredit-consumer-authorization.test.ts
+
+      - name: Validate exact and alternate contact phone identity
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/contacts.test.ts src/lib/phone-normalization.service.test.ts
 
       - name: Validate contact import boundaries and campaign integration
         run: npx --yes tsx@4.20.6 --test src/lib/contact-import.service.test.ts src/lib/contact-import-confirm-handler.test.ts src/lib/contact-import-upload.test.ts src/lib/contact-import-preview-security.test.ts src/lib/campaigns.test.ts src/lib/campaign-template-recipient-variables.test.ts
@@ -632,6 +652,15 @@ jobs:
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
 
+      - name: Validate analytics equivalence, repeated volume and concurrent snapshots
+        run: |
+          echo 'CREATE DATABASE qevora_analytics_stability_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_analytics_stability_test?schema=public
+          export AUTH_SECRET=synthetic-analytics-ci
+          export CAMPAIGN_ANALYTICS_BENCHMARK=synthetic-only
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/campaign-analytics-stability-postgres.integration.ts
+
       - name: Validate automation monitoring, non-mutating navigation and integration security
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/automation-monitor-postgres.integration.ts
         env:
@@ -681,6 +710,12 @@ jobs:
         env:
           CONVERSATION_STATE_POSTGRES_TEST: "1"
 
+      - name: Validate bounded history, real read-only snapshots and legacy compatibility
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/message-history-postgres.integration.ts
+        env:
+          MESSAGE_HISTORY_POSTGRES_TEST: "1"
+          AUTH_SECRET: synthetic-message-history-ci-only
+
       - name: Validate automatic AI dispatch and human takeover fencing
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/automatic-ai-dispatch.test.ts src/lib/automatic-ai-dispatch-postgres.integration.ts
         env:
@@ -693,6 +728,21 @@ jobs:
           export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_manual_text_test?schema=public
           npm run prisma:migrate:prod
           node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-text-intent-client.test.ts src/lib/manual-text-delivery-postgres.integration.ts src/lib/rate-limit-routes.test.ts src/lib/message-reply-outbound.test.ts
+
+      - name: Validate durable manual media with simulated transport and process crashes
+        run: |
+          echo 'CREATE DATABASE qevora_manual_media_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_manual_media_test?schema=public
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/manual-media-delivery-postgres.integration.ts
+
+      - name: Validate compact authenticated attendance mutations without history hydration
+        run: |
+          echo 'CREATE DATABASE qevora_compact_mutation_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_compact_mutation_test?schema=public
+          export AUTH_SECRET=synthetic-compact-ci
+          npm run prisma:migrate:prod
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/attendance-mutation-postgres.integration.ts
 
       - name: Create dedicated disposable shadow template
         run: echo 'CREATE DATABASE qevora_shadow_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma

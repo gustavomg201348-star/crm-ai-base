@@ -205,6 +205,14 @@ export async function POST(request: NextRequest) {
         }
         const channel = verified.channel;
 
+        if (status.opaqueCallbackData?.startsWith("qevora-media-v1:")) {
+          await (await import("@/lib/manual-media-delivery")).createManualMediaDelivery({ db: prisma,
+            provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }).reconcileVerifiedStatus({
+            rawBody, signature: request.headers.get("x-hub-signature-256"), phoneNumberId: status.phoneNumberId,
+            providerMessageId: status.messageId, opaque: status.opaqueCallbackData, status: status.status
+          });
+        }
+
         if (status.opaqueCallbackData?.startsWith("qevora-chatbot-07c:")) {
           await (await import("@/lib/chatbot-clt-runtime")).commercialChatbotRuntime.reconcileVerifiedStatus({ rawBody,
             signature: request.headers.get("x-hub-signature-256"), phoneNumberId: status.phoneNumberId,

@@ -48,7 +48,11 @@ const db = {
   proposal: { findMany: forbiddenEffect("proposal.findMany") },
   message: { findFirst: async () => ({ mediaId: "synthetic-media", conversation }), create: forbiddenEffect("message.create") },
   activity: { create: forbiddenEffect("activity.create") },
-  $transaction: forbiddenEffect("transaction"),
+  // The durable media boundary now performs its late scope check in a read transaction.
+  user: { findFirst: async () => session },
+  manualMediaSendIntent: { findUnique: async () => null, create: forbiddenEffect("intent.create") },
+  $queryRaw: async () => [],
+  $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(db),
 };
 
 type Route = (request: NextRequest, context: { params: Promise<{ id: string }> }) => Promise<Response>;
@@ -79,7 +83,7 @@ before(() => {
   loader._load = (name, ...args) => {
     if (name === "server-only") return {};
     if (name === "@/lib/db") return { prisma: db };
-    if (name === "@/lib/auth") return { getSessionFromRequest: async () => session };
+    if (name === "@/lib/auth") return { getSessionFromRequest: async () => session, sessionCookie: { name: "synthetic-session" } };
     if (name === "@/lib/inbound-message") return {
       processInboundMessage: async ({ channelId }: { channelId: string }) => { observedSimulation = channelId; return { id: "simulated" }; },
     };
@@ -202,6 +206,7 @@ test("a late internal-channel rejection does not create failed media or template
   conversation = { ...baseConversation, channel: "whatsapp", channelId: meta.id, channelRef: meta };
   switchToInternalOnRead = 3;
   const form = new FormData();
+  form.set("intentId", "a9df174e-8ebd-41f7-b359-649d5607df24");
   form.set("file", new File(["%PDF-1.7"], "sample.pdf", { type: "application/pdf" }));
   const mediaRequest = new NextRequest("https://crm.example.invalid/", { method: "POST", body: form });
   assert.equal((await routes.outboundMedia(mediaRequest, params())).status, 403);

@@ -1,3 +1,5 @@
+import { conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { isOpenCreditConversation, openCreditChannelRef, OpenCreditTransportBlockedError } from "@/lib/conversation-channel.service";
 import { getSessionFromRequest } from "@/lib/auth";
@@ -7,7 +9,6 @@ import { manualTextDeliveryErrorResponse } from "@/lib/manual-text-delivery-resp
 import { observeTextOutboundAuthority } from "@/lib/authority-text-shadow-runtime";
 import { createActivity } from "@/lib/activities";
 import { getConversationIntegration } from "@/lib/conversation-message.service";
-import { conversationInclude, mapConversation } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
 
@@ -24,6 +25,9 @@ type RouteContext = {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
@@ -85,11 +89,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
         : (await getConversationIntegration({ conversationId: conversation.id, companyId: session.companyId })).channel;
       const result = await createManualTextDelivery({ db: prisma,
         provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }, undefined,
-        scope => observeTextOutboundAuthority(request, { ...scope, source: "CONVERSATION_TEXT" })).send({
+        scope => observeTextOutboundAuthority(request, { ...scope, source: "CONVERSATION_TEXT" })).send({ compactResponse,
         session, conversationId: conversation.id, channelId: channel.id, body: messageBody,
         intentId: body?.intentId, replyToMessageId: body?.replyToMessageId, reconcileOnly: body?.reconcileOnly === true
       });
-      return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+      return conversationMutationResponse(result, compactResponse);
     }
     if (!messageBody) return NextResponse.json({ error: "Mensagem vazia." }, { status: 400 });
     const updated = await inboundEventTransaction(prisma, async (tx) => {
@@ -131,11 +135,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
             }
           }
         },
-        include: conversationInclude
+        include: conversationResponseInclude(compactResponse)
       });
     });
 
-    return NextResponse.json({ conversation: mapConversation(updated) });
+    return conversationMutationResponse({ conversation: mapConversationResponse(updated) }, compactResponse);
   } catch (error) {
     const deliveryError = manualTextDeliveryErrorResponse(error);
     if (deliveryError) return deliveryError;

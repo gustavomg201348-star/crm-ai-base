@@ -8,6 +8,7 @@ import {
   confirmContactImport
 } from "./contact-import.service";
 import { parseContactImportConfirmBody } from "./contact-import-confirm-handler";
+import { findContactPhoneIdentityMatch } from "./contacts";
 
 function contactRow(index: number) {
   return {
@@ -100,6 +101,29 @@ test("contact import preserves identity and transaction guarantees on disposable
         role: "ADMIN"
       }
     });
+
+    // Isolated identities: do not change the contact counts used by import fixtures.
+    const identityCompany = await db.company.create({ data: { name: "Phone identity fixture" } });
+    const foreignCompany = await db.company.create({ data: { name: "Foreign phone identity fixture" } });
+    const active = await db.contact.create({ data: {
+      companyId: identityCompany.id, name: "Synthetic normalized", phone: "5573981208676", normalizedPhone: "5573981208676"
+    } });
+    await db.contact.create({ data: {
+      companyId: foreignCompany.id, name: "Synthetic foreign", phone: "73981208676", normalizedPhone: null
+    } });
+    const options = { companyId: identityCompany.id, phone: "557381208676", allowBrazilianWhatsappAlternate: true };
+    const unique = await findContactPhoneIdentityMatch(db, options);
+    assert.equal(unique.contact?.id, active.id);
+    assert.equal(unique.matchType, "alternate");
+    const legacy = await db.contact.create({ data: {
+      companyId: identityCompany.id, name: "Synthetic legacy", phone: "(73) 98120-8676", normalizedPhone: null
+    } });
+    assert.deepEqual(await findContactPhoneIdentityMatch(db, options), { contact: null, matchType: "ambiguous" });
+    await db.contact.update({ where: { id: legacy.id }, data: { archivedAt: new Date() } });
+    const unarchived = await findContactPhoneIdentityMatch(db, options);
+    assert.equal(unarchived.contact?.id, active.id);
+    assert.equal(unarchived.matchType, "alternate");
+    assert.deepEqual(await findContactPhoneIdentityMatch(db, { ...options, archived: true }), { contact: null, matchType: "ambiguous" });
 
     const duplicateCpf = "11111111111";
     await db.contact.create({

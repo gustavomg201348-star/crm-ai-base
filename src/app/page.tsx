@@ -1,10 +1,13 @@
 "use client";
 
+import { AttendanceMutationClient, applyMutationMetadata, isMutationSnapshot, isStaleMutationSnapshot } from "@/lib/attendance-mutation-client";
+
 import {
   FormEvent,
   KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -12,7 +15,19 @@ import {
 } from "react";
 import NextImage from "next/image";
 import { useAttendantAvailability } from "./components/use-attendant-availability";
+import { useAttendanceMessageHistory } from "@/components/attendance/useAttendanceMessageHistory";
+import { useAttendanceTimelineScroll } from "@/components/attendance/useAttendanceTimelineScroll";
+import { AttendanceTimeline, ComposerReplyPreview, type AttendanceTimelineStatus } from "@/components/attendance/AttendanceTimeline";
+import { getRetryableFailedTextBody, type ConversationMessageRow } from "@/components/attendance/attendance-message";
+import { AttendanceMobileHeader } from "@/components/attendance/AttendanceMobileHeader";
+import { formatRelativeDate } from "@/lib/format-relative-date";
+import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
+import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
+import { createManualMediaIntentController } from "@/lib/manual-media-intent-client";
+import type { MediaDeliveryState } from "@/lib/manual-media-delivery";
+import { AttendanceInteractionScope, confirmsTextIntent, hasRecordedTextIntent, readScopedAttendanceResponse } from "@/lib/attendance-interaction-scope";
+import { attendanceMetadataTimeoutMs, withAttendanceDeadline } from "@/lib/attendance-request-deadline";
 import { applyConversationReadAck, isOlderReadSnapshot, type ConversationReadAck } from "@/lib/conversation-read-state";
 import clsx from "clsx";
 import {
@@ -116,7 +131,6 @@ import {
   Phone,
   Plus,
   RefreshCcw,
-  Reply,
   RotateCcw,
   Search,
   Send,
@@ -279,6 +293,7 @@ type ConversationRow = {
   aiPaused?: boolean;
   aiLastSuggestion?: string | null;
   unreadCount: number;
+  inboundEventSequence?: string;
   lastMessageAt?: string | null;
   lastMessagePreview?: string | null;
   lastInboundMessageAt?: string | null;
@@ -313,6 +328,7 @@ type ConversationRow = {
   lastMessage: {
     id: string;
     direction: string;
+    manualTextIntentId?: string;
     body: string;
     createdAt: string;
     type?: string;
@@ -332,36 +348,10 @@ type ConversationRow = {
     readAt?: string | null;
     senderType?: string | null;
   } | null;
-  messages: Array<{
-    id: string;
-    direction: string;
-    body: string;
-    createdAt: string;
-    type?: string;
-    mediaUrl?: string | null;
-    mediaId?: string | null;
-    fileName?: string | null;
-    mimeType?: string | null;
-    templateName?: string | null;
-    templateLanguage?: string | null;
-    templateVariables?: string | null;
-    status?: string;
-    providerMessageId?: string | null;
-    replyTo?: {
-      id: string | null;
-      providerMessageId: string | null;
-      direction?: string | null;
-      type: string | null;
-      body: string | null;
-      fileName: string | null;
-    } | null;
-    readAt?: string | null;
-    senderType?: string | null;
-  }>;
+  messages: ConversationMessageRow[];
 };
 
 type ConversationStatusCounts = Record<ConversationRow["status"], number>;
-type ConversationMessageRow = ConversationRow["messages"][number];
 type ConversationFilters = {
   search: string;
   status: string;
@@ -1234,19 +1224,6 @@ const fallbackMulticredProducts: MulticredProductShortcut[] = [
   }
 ];
 
-function formatRelativeDate(value: string) {
-  const date = new Date(value);
-  const diff = Date.now() - date.getTime();
-  const minutes = Math.max(1, Math.floor(diff / 60000));
-
-  if (minutes < 60) return `ha ${minutes} min`;
-
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `ha ${hours}h`;
-
-  return `ha ${Math.floor(hours / 24)}d`;
-}
-
 function formatMessagePreview(value?: string | null) {
   return value?.replace(/\s+/g, " ").trim() || "Sem mensagens.";
 }
@@ -1546,7 +1523,7 @@ function mergeConversationListItem({
     null;
   const stableConversation = withStableConversationContactName({
     previous,
-    next: conversation,
+    next: isMutationSnapshot(conversation) ? applyMutationMetadata(previous, conversation) : conversation,
     origin
   });
   logConversationRenderDebug({ origin, previous, next: stableConversation });
@@ -1595,14 +1572,11 @@ function preserveConversationTimeline(
   previous: ConversationRow | null,
   next: ConversationRow
 ) {
-  if (!previous || previous.id !== next.id) return next;
-  if (next.messages.length > 0 || previous.messages.length === 0) return next;
-
-  return {
-    ...next,
-    lastMessage: next.lastMessage ?? previous.lastMessage,
-    messages: previous.messages
-  };
+  if (isMutationSnapshot(next)) return applyMutationMetadata(previous, next);
+  const incoming = { ...next, messages: [], lastMessage: null };
+  if (!previous || previous.id !== next.id || !isOlderReadSnapshot(previous, next)) return incoming;
+  return { ...incoming, inboundEventSequence: previous.inboundEventSequence,
+    lastReadAt: previous.lastReadAt, unreadCount: previous.unreadCount };
 }
 
 function emptyDashboardData(): DashboardData {
@@ -1640,12 +1614,31 @@ export default function Home() {
   const { playNewMessageSound } = useNewMessageSound();
   const [active, setActive] = useState<Section>("dashboard");
   const [collapsedNavigationGroups, setCollapsedNavigationGroups] = useState<Record<string, boolean>>({});
-  const [session, setSession] = useState<Session | null>(null);
+  const [{ session, epoch }, setSessionState] = useState<{ session: Session | null; epoch: number }>({ session: null, epoch: 0 });
+  const [attendanceScope] = useState(() => new AttendanceInteractionScope());
+  const logoutRequestRef = useRef<Promise<Response> | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
-  const textIntents = useMemo(() => new ManualTextIntentController(
-    `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`, () => window.sessionStorage
-  ), [session?.company.id, session?.user.id]);
-  const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ conversationId: string; message: string } | null>(null);
+  const [intentControllers] = useState(() => new Map<string, ManualTextIntentController>());
+  const textIntents = useMemo(() => {
+    const namespace = `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`;
+    const controller = intentControllers.get(namespace) ?? new ManualTextIntentController(namespace, () => window.sessionStorage);
+    intentControllers.set(namespace, controller);
+    return controller;
+  }, [intentControllers, session?.company.id, session?.user.id]);
+  const mutationRefresh = useRef<() => void>(() => {});
+  const mutationClient = useMemo(() => new AttendanceMutationClient(fetch,
+    `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`), [session?.company.id, session?.user.id]);
+  const mutationClientRef = useRef(mutationClient);
+  mutationClientRef.current = mutationClient;
+  const mutateAttendance = (url: string, init: RequestInit) => mutationClient.fetch(url, init);
+  const [textDeliveryNotice, setTextDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string } | null>(null);
+  const [mediaControllers] = useState(() => new Map<string, ReturnType<typeof createManualMediaIntentController>>());
+  const mediaIntents = useMemo(() => {
+    const namespace = `${session?.company.id ?? "anonymous"}:${session?.user.id ?? "anonymous"}`;
+    const controller = mediaControllers.get(namespace) ?? createManualMediaIntentController(namespace, () => window.sessionStorage);
+    mediaControllers.set(namespace, controller); return controller;
+  }, [mediaControllers, session?.company.id, session?.user.id]);
+  const [mediaDeliveryNotice, setMediaDeliveryNotice] = useState<{ signal: AbortSignal; intentId: string; message: string; delivery?: MediaDeliveryState; confirmed?: boolean } | null>(null);
   const [contacts, setContacts] = useState<ContactRow[]>([]);
   const [kanbanStages, setKanbanStages] = useState<KanbanStage[]>([]);
   const [conversationList, setConversationList] = useState<ConversationRow[]>([]);
@@ -1679,21 +1672,45 @@ export default function Home() {
   const [multicredProducts, setMulticredProducts] = useState<MulticredProductShortcut[]>([]);
   const [multicredClientSearch, setMulticredClientSearch] = useState("");
   const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboardData);
-  const [selectedConversation, setSelectedConversation] =
-    useState<ConversationRow | null>(null);
+  const conversationScopeRef = useRef("");
+  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}:${epoch}` : "";
+  const attendanceUserKey = conversationScopeRef.current;
+  const [selection, setSelection] = useState<{ scope: string; conversation: ConversationRow | null }>({ scope: "", conversation: null });
+  const setSelectedConversation = useCallback((update: React.SetStateAction<ConversationRow | null>) => {
+    const scope = conversationScopeRef.current;
+    setSelection(current => ({ scope, conversation: typeof update === "function" ?
+      update(current.scope === scope ? current.conversation : null) : update }));
+  }, []);
+  const selectedDetail = selection.scope === attendanceUserKey ? selection.conversation : null;
+  const historyId = session && active === "atendimento" ? selectedDetail?.id ?? null : null;
+  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null]) : "";
+  const { loader: messageHistory, snapshot: history } = useAttendanceMessageHistory<ConversationMessageRow>(historyKey, historyId);
+  const [optimisticMessage, setOptimisticMessage] = useState<{ signal: AbortSignal; key: string; message: ConversationMessageRow } | null>(null);
+  const selectedConversation = useMemo(() => {
+    if (!selectedDetail) return null;
+    const timeline = history?.messages ?? selectedDetail.messages;
+    const optimistic = optimisticMessage?.key === historyKey && !optimisticMessage.signal.aborted ? optimisticMessage.message : null;
+    const messages = optimistic && !history?.denied && !hasRecordedTextIntent(timeline, optimistic.manualTextIntentId) ?
+      [...timeline, optimistic] : timeline;
+    return { ...selectedDetail, messages, lastMessage: messages.at(-1) ?? null };
+  }, [selectedDetail, history?.messages, history?.denied, historyKey, optimisticMessage]);
   const [highlightedConversationId, setHighlightedConversationId] =
     useState<string | null>(null);
   const [cltDraft, setCltDraft] = useState<CltSimulationDraft | null>(null);
   const selectedConversationRef = useRef<string | null>(null);
   const conversationListRef = useRef<ConversationRow[]>([]);
   const conversationPaginationRef = useRef(new ConversationPageLoader<ConversationRow>(async (params, signal) => {
+    const client = mutationClientRef.current, readTicket = client.beginRead();
     const response = await fetch(`/api/conversations?${params}`, { signal });
     if (!response.ok) throw new Error("CONVERSATION_LIST_UNAVAILABLE");
-    return response.json();
+    const data = await response.json();
+    if (!signal.aborted) for (const row of data.conversations ?? []) {
+      client.observeRead(row.id, readTicket);if (row.contact?.id) client.observeRead("contact:" + row.contact.id, readTicket);
+    }
+    return data;
   }));
   const conversationRequestIdRef = useRef(0);
-  const conversationScopeRef = useRef("");
-  conversationScopeRef.current = session ? `${session.company.id}:${session.user.id}:${session.user.role}` : "";
+  const notificationOpenRequestRef = useRef<AbortController | null>(null);
   const conversationHighlightTimeoutRef = useRef<number | null>(null);
   const conversationSearchSettlingRef = useRef(false);
   const knownNotificationIdsRef = useRef<Set<string>>(new Set());
@@ -1751,6 +1768,7 @@ export default function Home() {
   }
   const detailedSnapshotAcceptanceRef = useRef(createDetailedSnapshotAcceptance());
   const selectedDetailEpochRef = useRef(0);
+  const detailRequestRef = useRef<AbortController | null>(null);
   const [autoDraftDetail, setAutoDraftDetail] = useState<{
     conversation: ConversationRow; epoch: number;
   } | null>(null);
@@ -1873,13 +1891,72 @@ export default function Home() {
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [retirementLoading, setRetirementLoading] = useState(false);
   const [appError, setAppError] = useState("");
+  const setSession = useCallback((next: Session | null) => {
+    attendanceScope.resetSession();
+    notificationOpenRequestRef.current?.abort();
+    conversationScopeRef.current = "";
+    setSessionState(current => ({ session: next, epoch: current.epoch + 1 }));
+    setSelection({ scope: "", conversation: null });
+    setConversationList([]);
+    setNotifications([]);
+    Object.values(aiRequestControllersRef.current).forEach(controller => controller?.abort());
+    dispatchAiReplyState({ type: "reset" });
+    autoDraftPresentedRef.current = {};
+    setUnreadNotifications(0);
+    setNotificationsOpen(false);
+    setNewConversationOpen(false);
+    setNewConversationSaving(false);
+    setNewConversationForm({ search: "", contactId: "", name: "", phone: "", cpf: "", channelId: "" });
+    attendantsReadGeneration.current++;
+    knownNotificationIdsRef.current.clear();
+    notificationsLoadedRef.current = false;
+    setTextDeliveryNotice(null);
+    setOptimisticMessage(null);
+    setMediaDeliveryNotice(null);
+    setAppError("");
+  }, [attendanceScope]);
+
+  useLayoutEffect(() => {
+    attendanceScope.select(historyKey, historyId);
+    setTextDeliveryNotice(null);
+    setMediaDeliveryNotice(null);
+    setOptimisticMessage(null);
+    setNewConversationSaving(false);
+  }, [attendanceScope, historyKey, historyId, epoch]);
+
   useEffect(() => {
-    if (active !== "atendimento" || !selectedConversation?.id) return;
+    if (!historyId || history?.denied) return;
+    const signal = attendanceScope.conversationSignal(historyId);
+    if (signal.aborted) return;
     try {
-      if (textIntents.peek(selectedConversation.id)) setTextDeliveryNotice({ conversationId: selectedConversation.id,
+      const intentId = textIntents.peek(historyId);
+      if (intentId) setTextDeliveryNotice({ signal, intentId,
         message: "Há uma intenção anterior pendente nesta conversa. Verifique o resultado antes de repetir o envio." });
     } catch { setAppError("Não foi possível consultar a intenção de envio desta sessão."); }
-  }, [active, selectedConversation?.id, textIntents]);
+  }, [attendanceScope, historyId, historyKey, history?.denied, textIntents]);
+
+  useEffect(() => {
+    if (!historyId || history?.denied) return;
+    const signal = attendanceScope.conversationSignal(historyId);
+    if (signal.aborted) return;
+    try {
+      const intentId = mediaIntents.peek(historyId);
+      if (intentId) setMediaDeliveryNotice({ signal, intentId, message: "Há uma intenção de mídia pendente. Verifique sem reenviar antes de continuar." });
+    } catch { setAppError("Não foi possível consultar a intenção de mídia desta sessão."); }
+  }, [attendanceScope, historyId, historyKey, history?.denied, mediaIntents]);
+
+  useEffect(() => {
+    if (!historyId || !history?.messages.length || attendanceScope.conversationSignal(historyId).aborted) return;
+    try {
+      const intentId = textIntents.peek(historyId);
+      if (!intentId || !hasRecordedTextIntent(history.messages, intentId)) return;
+      textIntents.complete(historyId);
+      setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+      setOptimisticMessage(current => current?.message.manualTextIntentId === intentId ? null : current);
+    } catch {
+      // The authoritative row remains visible even if local storage is unavailable.
+    }
+  }, [attendanceScope, history?.messages, historyId, textIntents]);
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -1887,7 +1964,11 @@ export default function Home() {
     selectedDetailEpochRef.current++;
     selectedConversationRef.current = selectedConversation?.id ?? null;
     autoDraftControllerRef.current?.select(active === "atendimento" ? selectedConversation?.id ?? null : null);
-  }, [selectedConversation?.id, active]);
+    return () => {
+      detailRequestRef.current?.abort();
+      detailRequestRef.current = null;
+    };
+  }, [selectedConversation?.id, active, attendanceUserKey, historyKey]);
 
   useEffect(() => {
     const suspend = () => autoDraftControllerRef.current?.suspend();
@@ -1896,15 +1977,16 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    if (!autoDraftDetail || autoDraftDetail.epoch !== selectedDetailEpochRef.current ||
+    if (!history?.ready || history.denied || !autoDraftDetail || autoDraftDetail.epoch !== selectedDetailEpochRef.current ||
         autoDraftDetail.conversation.id !== selectedConversation?.id) return;
     autoDraftControllerRef.current?.observe({
       ...autoDraftDetail.conversation,
+      messages: history.messages,
       aiMode: selectedConversation.aiMode,
       aiPaused: Boolean(selectedConversation.aiPaused),
       status: selectedConversation.status
     }, aiSettings.mode, active === "atendimento" && !document.hidden);
-  }, [autoDraftDetail, selectedConversation?.id, selectedConversation?.aiMode,
+  }, [autoDraftDetail, history?.ready, history?.denied, history?.messages, selectedConversation?.id, selectedConversation?.aiMode,
     selectedConversation?.aiPaused, selectedConversation?.status, aiSettings.mode, active]);
 
   useEffect(() => {
@@ -1998,28 +2080,21 @@ export default function Home() {
     [conversationList]
   );
 
-  async function loadSession() {
+  const loadSession = useCallback(async () => {
     setSessionLoading(true);
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 10000);
-
+    const scope = attendanceScope.sessionSignal();
     try {
-      const response = await fetch("/api/auth/session", {
-        signal: controller.signal
-      });
-
-      if (response.ok) {
-        setSession((await response.json()) as Session);
-      } else {
-        setSession(null);
-      }
+      const next = await withAttendanceDeadline(async signal => {
+        const response = await fetch("/api/auth/session", { signal });
+        return response.ok ? (await response.json()) as Session : null;
+      }, scope, attendanceMetadataTimeoutMs);
+      if (!scope.aborted) setSession(next);
     } catch {
-      setSession(null);
+      if (!scope.aborted) setSession(null);
     } finally {
-      window.clearTimeout(timeout);
       setSessionLoading(false);
     }
-  }
+  }, [attendanceScope, setSession]);
 
   const loadContacts = useCallback(async (filters = contactFilters) => {
     setContactsLoading(true);
@@ -2269,7 +2344,7 @@ export default function Home() {
           if (options.more) setConversationLoadingMore(false); else setConversationLoading(false);
         }
       }
-    }, []
+    }, [setSelectedConversation]
   );
   const handleConversationSearchSettlingChange = useCallback((settling: boolean) => {
     conversationSearchSettlingRef.current = settling;
@@ -2294,13 +2369,16 @@ export default function Home() {
     }, 700);
   }, []);
 
-  const mergeConversation = useCallback((conversation: ConversationRow, origin = "merge") => {
+  const mergeConversation = useCallback((conversation: ConversationRow, origin = "merge",
+    signal = attendanceScope.sessionSignal()) => {
+    if (signal.aborted) return;
+    if (isStaleMutationSnapshot(conversation)) { mutationRefresh.current(); return; }
     setSelectedConversation((current) =>
-      current?.id === conversation.id
+      !signal.aborted && current?.id === conversation.id
         ? (() => {
             const stableConversation = withStableConversationContactName({
               previous: current,
-              next: conversation,
+              next: preserveConversationTimeline(current, conversation),
               origin: `${origin}:selected-conversation`
             });
             logConversationRenderDebug({
@@ -2313,11 +2391,13 @@ export default function Home() {
         : current
     );
     setConversationList((current) => {
+      if (signal.aborted) return current;
       const filters = conversationFiltersRef.current;
       const { currentUserId, canManageOperation } = conversationAccessRef.current;
       const alreadyInList = current.some((item) => item.id === conversation.id);
+      const effective = isMutationSnapshot(conversation) ? applyMutationMetadata(current.find(item => item.id === conversation.id) ?? null, conversation) : conversation;
       const matchesActiveFilters = conversationMatchesActiveFilters({
-        conversation,
+        conversation: effective,
         filters,
         currentUserId,
         canManageOperation
@@ -2341,62 +2421,105 @@ export default function Home() {
         flashConversationHighlight(conversation.id);
       }
 
-      return mergeConversationListItem({ current, conversation, origin });
+      return mergeConversationListItem({ current, conversation: isMutationSnapshot(conversation) ? effective : { ...conversation, messages: [] }, origin });
     });
-  }, [flashConversationHighlight]);
+  }, [attendanceScope, flashConversationHighlight, setSelectedConversation]);
 
   const refreshConversation = useCallback(
     async (conversationId?: string | null) => {
       const id = conversationId ?? selectedConversationRef.current;
-      if (!id) return null;
+      if (!id || id !== selectedConversationRef.current || detailRequestRef.current) return null;
+      const mutationReadTicket = mutationClient.beginRead();
+      const controller = new AbortController();
+      detailRequestRef.current = controller;
       const ticket = detailedSnapshotAcceptanceRef.current.begin(id, selectedDetailEpochRef.current);
+      const signal = attendanceScope.conversationSignal(id);
+      if (signal.aborted) {
+        detailRequestRef.current = null;
+        return null;
+      }
+      const abort = () => controller.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        const { response, data } = await withAttendanceDeadline(async deadline => {
+          const response = await fetch(`/api/conversations/${encodeURIComponent(id)}?history=none`, {
+            cache: "no-store", signal: deadline
+          });
+          const data = response.ok ? (await response.json()) as { conversation: ConversationRow } : null;
+          return { response, data };
+        }, controller.signal, attendanceMetadataTimeoutMs);
+        if (signal.aborted) return null;
+        if (!response.ok) {
+          if ([401, 403, 404].includes(response.status) && detailedSnapshotAcceptanceRef.current.accept(ticket,
+            selectedConversationRef.current, selectedDetailEpochRef.current)) setSelectedConversation(null);
+          return null;
+        }
 
-      const response = await fetch(`/api/conversations/${id}`);
-      if (!response.ok) return null;
-
-      const data = (await response.json()) as { conversation: ConversationRow };
-      if (!detailedSnapshotAcceptanceRef.current.accept(ticket,
-        selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
-      mergeConversation(data.conversation, "refresh");
-      setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
-      return data.conversation;
+        if (!data || data.conversation.id !== id || !detailedSnapshotAcceptanceRef.current.accept(ticket,
+          selectedConversationRef.current, selectedDetailEpochRef.current)) return null;
+        mutationClient.observeRead(id, mutationReadTicket);
+        mutationClient.observeRead("contact:" + data.conversation.contact.id, mutationReadTicket);
+        mergeConversation(data.conversation, "refresh");
+        setAutoDraftDetail({ conversation: data.conversation, epoch: ticket.epoch });
+        return data.conversation;
+      } catch {
+        return null;
+      } finally {
+        signal.removeEventListener("abort", abort);
+        if (detailRequestRef.current === controller) detailRequestRef.current = null;
+      }
     },
-    [mergeConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation, mutationClient]
   );
+
+  const signalAttendanceUpdate = useAttendanceReconciliation(historyKey, async () => {
+    const metadata = refreshConversation();
+    // An inbound signal during an older page must still drain the forward cursor.
+    if (messageHistory.snapshot().busy === "older") await messageHistory.load();
+    if (messageHistory.snapshot().key !== historyKey) return true;
+    await messageHistory.load();
+    const current = messageHistory.snapshot();
+    return current.denied || Boolean(await metadata) && current.error !== "sync" && current.error !== "initial";
+  });
+  mutationRefresh.current = signalAttendanceUpdate;
+
+  useEffect(() => {
+    if (historyId && !document.hidden && navigator.onLine) void refreshConversation(historyId);
+  }, [historyId, historyKey, refreshConversation]);
 
   const markConversationRead = useCallback(
     async (conversationId: string) => {
-      const response = await fetch(`/api/conversations/${conversationId}/read`, {
-        method: "POST",
-        headers: { "X-Qevora-Read-Ack": "compact-v1" }
-      });
-
-      if (!response.ok) return null;
-
-      const data = (await response.json()) as { readAck?: ConversationReadAck; conversation?: ConversationRow };
+      const signal = attendanceScope.conversationSignal(conversationId);
+      const result = await readScopedAttendanceResponse<{ readAck?: ConversationReadAck; conversation?: ConversationRow }>(
+        signal, () => fetch(`/api/conversations/${conversationId}/read`, {
+          method: "POST", headers: { "X-Qevora-Read-Ack": "compact-v1" }
+        })
+      );
+      if (!result?.response.ok || !result.data || signal.aborted) return null;
+      const { data } = result;
       if (data.readAck) {
         const ack = data.readAck;
-        setSelectedConversation(current => current ? applyConversationReadAck(current, ack) : current);
-        setConversationList(current => current.map(item => applyConversationReadAck(item, ack)));
+        setSelectedConversation(current => current && !signal.aborted ? applyConversationReadAck(current, ack) : current);
+        setConversationList(current => signal.aborted ? current : current.map(item => applyConversationReadAck(item, ack)));
       } else if (data.conversation) mergeConversation(data.conversation, "click-read");
       return data.conversation ?? null;
     },
-    [mergeConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation]
   );
 
   const markNotificationsRead = useCallback(
     async (payload: { id?: string; conversationId?: string; all?: boolean }) => {
-      const response = await fetch("/api/notifications", {
+      const signal = attendanceScope.sessionSignal();
+      const result = await readScopedAttendanceResponse<{ unreadCount: number }>(signal, () => fetch("/api/notifications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
-      });
-
-      if (response.ok) {
-        const data = (await response.json()) as { unreadCount: number };
-        setUnreadNotifications(data.unreadCount);
+      }));
+      if (result?.response.ok && result.data && !signal.aborted) {
+        const { data } = result;
+        setUnreadNotifications(current => signal.aborted ? current : data.unreadCount);
         setNotifications((current) =>
-          current.map((notification) => {
+          signal.aborted ? current : current.map((notification) => {
             const shouldMark =
               payload.all ||
               notification.id === payload.id ||
@@ -2409,29 +2532,42 @@ export default function Home() {
         );
       }
     },
-    []
+    [attendanceScope]
   );
 
   const openConversationById = useCallback(
     async (conversationId: string) => {
-      const response = await fetch(`/api/conversations/${conversationId}`);
-
-      if (response.ok) {
-        const data = (await response.json()) as { conversation: ConversationRow };
+      notificationOpenRequestRef.current?.abort();
+      const request = new AbortController();
+      notificationOpenRequestRef.current = request;
+      const scope = attendanceScope.sessionSignal();
+      const view = attendanceScope.viewSignal();
+      const cancel = () => request.abort();
+      view.addEventListener("abort", cancel, { once: true });
+      try {
+        const data = await withAttendanceDeadline(async signal => {
+          const response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}?history=none`, { cache: "no-store", signal });
+          return response.ok ? (await response.json()) as { conversation: ConversationRow } : null;
+        }, request.signal, attendanceMetadataTimeoutMs);
+        if (request.signal.aborted || scope.aborted || data?.conversation.id !== conversationId) return;
         setActive("atendimento");
         mergeConversation(data.conversation, "open-notification");
-        setSelectedConversation(data.conversation);
-        await markConversationRead(conversationId);
-        await markNotificationsRead({ conversationId });
+        setSelectedConversation(current => preserveConversationTimeline(current, data.conversation));
+      } catch {
+        if (!request.signal.aborted && !scope.aborted) setAppError("Não foi possível abrir a conversa.");
+      } finally {
+        view.removeEventListener("abort", cancel);
+        if (notificationOpenRequestRef.current === request) notificationOpenRequestRef.current = null;
       }
     },
-    [markConversationRead, markNotificationsRead, mergeConversation]
+    [attendanceScope, mergeConversation, setSelectedConversation]
   );
 
   const showDesktopNotification = useCallback((notification: NotificationRow) => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
     if (window.Notification.permission !== "granted") return;
 
+    const scope = attendanceScope.sessionSignal();
     const desktop = new window.Notification(
       `Nova mensagem de ${notification.customerName || notification.phone || "cliente"}`,
       {
@@ -2441,12 +2577,14 @@ export default function Home() {
       }
     );
 
+    scope.addEventListener("abort", () => desktop.close(), { once: true });
     desktop.onclick = () => {
+      if (scope.aborted) return;
       window.focus();
       void openConversationById(notification.conversationId);
       desktop.close();
     };
-  }, [openConversationById]);
+  }, [attendanceScope, openConversationById]);
 
   const playInboundNotificationSound = useCallback(
     (notification: NotificationRow) => {
@@ -2468,6 +2606,7 @@ export default function Home() {
       if (notification.conversationId === selectedConversationRef.current) {
         void markNotificationsRead({ conversationId: notification.conversationId });
         void markConversationRead(notification.conversationId);
+        signalAttendanceUpdate();
         void loadConversations(conversationFilters, { silent: true });
         return;
       }
@@ -2482,6 +2621,7 @@ export default function Home() {
       loadConversations,
       markConversationRead,
       markNotificationsRead,
+      signalAttendanceUpdate,
       playInboundNotificationSound,
       showDesktopNotification
     ]
@@ -2489,6 +2629,7 @@ export default function Home() {
 
   const loadNotifications = useCallback(
     async (options: { silent?: boolean } = {}) => {
+      const scope = attendanceScope.sessionSignal();
       const response = await fetch("/api/notifications?limit=20");
 
       if (!response.ok) return;
@@ -2497,11 +2638,12 @@ export default function Home() {
         notifications: NotificationRow[];
         unreadCount: number;
       };
+      if (scope.aborted) return;
       const previousIds = knownNotificationIdsRef.current;
       const activeConversationId = selectedConversationRef.current;
 
-      setNotifications(data.notifications);
-      setUnreadNotifications(data.unreadCount);
+      setNotifications(current => scope.aborted ? current : data.notifications);
+      setUnreadNotifications(current => scope.aborted ? current : data.unreadCount);
 
       const unreadNewNotifications = data.notifications.filter(
         (notification) => !notification.readAt && !previousIds.has(notification.id)
@@ -2520,6 +2662,7 @@ export default function Home() {
         if (notification.conversationId === activeConversationId) {
           void markNotificationsRead({ conversationId: notification.conversationId });
           void markConversationRead(notification.conversationId);
+          signalAttendanceUpdate();
           continue;
         }
 
@@ -2529,8 +2672,10 @@ export default function Home() {
       }
     },
     [
+      attendanceScope,
       markConversationRead,
       markNotificationsRead,
+      signalAttendanceUpdate,
       playInboundNotificationSound,
       showDesktopNotification
     ]
@@ -2546,31 +2691,29 @@ export default function Home() {
     setDesktopPermission(permission);
   }
 
-  async function handleSelectConversation(conversation: ConversationRow) {
-    setSelectedConversation((current) =>
-      preserveConversationTimeline(current, conversation)
-    );
-    void refreshConversation(conversation.id);
-    void markConversationRead(conversation.id);
-    await markNotificationsRead({ conversationId: conversation.id });
+  function handleSelectConversation(conversation: ConversationRow) {
+    notificationOpenRequestRef.current?.abort();
+    if (selectedConversationRef.current === conversation.id) return;
+    attendanceScope.select("", null);
+    setSelectedConversation(current => preserveConversationTimeline(current, conversation));
   }
 
   async function handleAssignConversation(conversationId: string, userId?: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/assign`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/assign`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(userId ? { userId } : {})
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       setAppError(data?.error ?? "Nao foi possivel assumir atendimento.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "assign");
-    setSelectedConversation(data.conversation);
+    mergeConversation(data.conversation, "assign", signal);
     if (conversationFilters.assignedTo === "unassigned") {
       setConversationFilters((current) => ({
         ...current,
@@ -2581,39 +2724,39 @@ export default function Home() {
   }
 
   async function handleUnassignConversation(conversationId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/unassign`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/unassign`, {
       method: "PATCH"
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       setAppError(data?.error ?? "Nao foi possivel devolver atendimento.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "unassign");
-    setSelectedConversation(data.conversation);
+    mergeConversation(data.conversation, "unassign", signal);
     void loadAttendants();
   }
 
   async function handleTransferConversation(conversationId: string, userId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/transfer`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/transfer`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as { error?: string } | null;
       const message = data?.error ?? "Nao foi possivel transferir atendimento.";
       setAppError(message);
       throw new Error(message);
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "transfer");
-    setSelectedConversation(data.conversation);
+    mergeConversation(data.conversation, "transfer", signal);
     void loadAttendants();
   }
 
@@ -2670,13 +2813,15 @@ export default function Home() {
     setNewConversationSaving(true);
     setNewConversationError("");
 
-    const response = await fetch("/api/conversations", {
+    const signal = attendanceScope.viewSignal();
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
@@ -2685,7 +2830,6 @@ export default function Home() {
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
     setActive("atendimento");
     setConversationFilters({
       search: "",
@@ -2693,13 +2837,14 @@ export default function Home() {
       tagIds: [],
       assignedTo: "default"
     });
-    mergeConversation(data.conversation, "new-conversation");
-    setSelectedConversation(data.conversation);
+    const conversation = data.conversation;
+    mergeConversation(conversation, "new-conversation", signal);
+    notificationOpenRequestRef.current?.abort();
+    setSelectedConversation(current => preserveConversationTimeline(current, conversation));
     setNewConversationOpen(false);
     setNewConversationForm({ search: "", contactId: "", name: "", phone: "", cpf: "", channelId: "" });
     setNewConversationSaving(false);
     void loadContacts(contactFilters);
-    void markConversationRead(data.conversation.id);
   }
 
   useEffect(() => {
@@ -3091,6 +3236,8 @@ export default function Home() {
   });
 
   async function handleLogin(email: string, password: string) {
+    if (logoutRequestRef.current) await logoutRequestRef.current.catch(() => null);
+    const scope = attendanceScope.sessionSignal();
     setAppError("");
 
     const response = await fetch("/api/auth/login", {
@@ -3103,17 +3250,24 @@ export default function Home() {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel entrar.");
+      if (!scope.aborted) setAppError(data?.error ?? "Nao foi possivel entrar.");
       return;
     }
 
-    setSession((await response.json()) as Session);
+    const next = (await response.json()) as Session;
+    if (!scope.aborted) setSession(next);
   }
 
   async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
+    if (logoutRequestRef.current) return;
     setSession(null);
     setContacts([]);
+    const logout = withAttendanceDeadline(signal => fetch("/api/auth/logout", { method: "POST", signal }),
+      attendanceScope.sessionSignal(), attendanceMetadataTimeoutMs);
+    logoutRequestRef.current = logout;
+    try { await logout; }
+    catch { /* The local session has already been invalidated. */ }
+    finally { logoutRequestRef.current = null; }
   }
 
   async function handleCreateContact(payload: {
@@ -3213,24 +3367,29 @@ export default function Home() {
     id: string,
     payload: Partial<{ name: string; cpf: string; internalNote: string | null }>
   ) {
-    const response = await fetch(`/api/contacts/${id}`, {
+    const signal = attendanceScope.viewSignal();
+    if (selectedConversationRef.current) mutationClient.invalidate(selectedConversationRef.current);
+    const result = await readScopedAttendanceResponse<{ contact?: ContactRow; error?: string }>(signal, () => mutateAttendance(`/api/contacts/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return null;
+    const { response, data } = result;
+    if (!response.ok || !data?.contact || data.contact.id !== id) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       throw new Error(data?.error ?? "Nao foi possivel atualizar contato.");
     }
 
-    const data = (await response.json()) as { contact: ContactRow };
     const updated = data.contact;
 
+    if (isStaleMutationSnapshot(updated)) { mutationRefresh.current();return null; }
+
     setContacts((current) =>
-      current.map((contact) => (contact.id === id ? updated : contact))
+      current.map((contact) => (contact.id === id && Date.parse(contact.updatedAt) <= Date.parse(updated.updatedAt)
+        ? { ...contact, ...updated, conversations: contact.conversations, proposals: contact.proposals } : contact))
     );
 
     const applyContactUpdate = (conversation: ConversationRow): ConversationRow =>
@@ -3390,19 +3549,20 @@ export default function Home() {
     conversationId: string,
     status: ConversationRow["status"]
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel atualizar status da conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "status-change");
+    mergeConversation(data.conversation, "status-change", signal);
     void loadConversations(conversationFilters);
   }
 
@@ -3411,7 +3571,10 @@ export default function Home() {
     body: string,
     replyToMessageId?: string
   ) {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return false;
     return textIntents.run(conversationId, async intentId => {
+    if (signal.aborted) return false;
     const messageBody = body.trim();
     const now = new Date().toISOString();
     const conversation =
@@ -3445,32 +3608,26 @@ export default function Home() {
       },
       lastMessage: {
         id: `optimistic-${intentId}`,
+        manualTextIntentId: intentId,
         direction: "outbound",
         body: messageBody,
         createdAt: now,
         status: "sending",
         replyTo: optimisticReply
       },
-      messages: [
-        ...conversation.messages,
-        {
-          id: `optimistic-${intentId}`,
-          direction: "outbound",
-          body: messageBody,
-          createdAt: now,
-          status: "sending",
-          replyTo: optimisticReply
-        }
-      ]
+      messages: []
     };
 
+    if (historyKey) setOptimisticMessage({ signal, key: historyKey, message: optimisticConversation.lastMessage! });
     mergeConversation(optimisticConversation, "send-message-optimistic");
 
+    let pendingConfirmation = false;
     try {
       const channelId = conversation ? resolveConversationChannelId(conversation) : null;
-      const response =
-        channelId && conversation?.contact.phone
-          ? await fetch(`/api/channels/${channelId}/messages`, {
+      const result = await readScopedAttendanceResponse<{
+        conversation?: ConversationRow; error?: string; code?: string; delivery?: { intentId?: unknown; state?: unknown };
+      }>(signal, () => channelId && conversation?.contact.phone
+          ? mutateAttendance(`/api/channels/${channelId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3481,7 +3638,7 @@ export default function Home() {
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
             })
-          : await fetch(`/api/conversations/${conversationId}/messages`, {
+          : mutateAttendance(`/api/conversations/${conversationId}/messages`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3490,77 +3647,153 @@ export default function Home() {
                 direction: "outbound",
                 ...(replyToMessageId ? { replyToMessageId } : {})
               })
-            });
-
-      if (!response.ok) {
-        const data = (await response.json().catch(() => null)) as
-          | { error?: string }
-          | null;
-        const notice = data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir.";
-        setAppError(""); setTextDeliveryNotice({ conversationId, message: notice });
-        mergeConversation(conversation, "send-message-rollback");
-        await refreshConversation(conversationId);
-        return false;
+            }));
+      if (!result || signal.aborted) return false;
+      const { response, data } = result;
+      if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+        mergeConversation(data.conversation, "send-message-response", signal);
+        if (textIntents.peek(conversationId) === intentId) textIntents.complete(conversationId);
+        setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+        setAppError("");
+        signalAttendanceUpdate();
+        return true;
       }
-
-      const data = (await response.json()) as { conversation: ConversationRow };
-      mergeConversation(data.conversation, "send-message-response");
-      textIntents.complete(conversationId); setTextDeliveryNotice(null); setAppError("");
-      return true;
-    } catch {
-      setAppError("");
-      setTextDeliveryNotice({ conversationId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
-      mergeConversation(conversation, "send-message-rollback");
-      await refreshConversation(conversationId);
+      pendingConfirmation = response.ok || ["MESSAGE_SEND_UNCERTAIN", "MESSAGE_ACCEPTED_PENDING"].includes(data?.code ?? "") ||
+        response.status >= 500 && data?.code !== "MESSAGE_NOT_DISPATCHED";
+      if (textIntents.peek(conversationId) === intentId) {
+        setAppError("");
+        setTextDeliveryNotice({ signal, intentId, message: data?.error ?? "Resultado incerto. Verifique o envio anterior antes de repetir." });
+      }
+      signalAttendanceUpdate();
       return false;
+    } catch {
+      if (signal.aborted) return false;
+      pendingConfirmation = true;
+      if (textIntents.peek(conversationId) === intentId) {
+        setAppError("");
+        setTextDeliveryNotice({ signal, intentId, message: "Resultado incerto. A Meta pode ter aceitado a mensagem; não reenvie automaticamente." });
+      }
+      signalAttendanceUpdate();
+      return false;
+    } finally {
+      if (!signal.aborted) setOptimisticMessage(current => {
+        if (current?.signal !== signal || current.message.manualTextIntentId !== intentId) return current;
+        return pendingConfirmation ? { ...current, message: { ...current.message, status: "pending-confirmation" } } : null;
+      });
     }
-    }).catch(() => { setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente."); return false; });
+    }).catch(() => {
+      if (!signal.aborted) setAppError("Não foi possível preservar a intenção de envio nesta sessão. Atualize a página antes de tentar novamente.");
+      return false;
+    });
+  }
+
+  function clearPendingTextPreview(signal: AbortSignal, intentId?: string) {
+    setOptimisticMessage(current => current?.signal === signal &&
+      (!intentId || current.message.manualTextIntentId === intentId) ? null : current);
   }
 
   async function verifyPendingText() {
     const conversationId = selectedConversation?.id;
     if (!conversationId) return;
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return;
     try {
       if (!textIntents.peek(conversationId)) return;
       await textIntents.run(conversationId, async intentId => {
-        const response = await fetch(`/api/conversations/${conversationId}/messages`, { method: "POST",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) });
-        const data = await response.json().catch(() => null) as { conversation?: ConversationRow; error?: string } | null;
-        if (response.ok && data?.conversation) {
-          mergeConversation(data.conversation, "manual-text-reconciled"); textIntents.complete(conversationId);
-          setTextDeliveryNotice(null); setAppError(""); return true;
+        const result = await readScopedAttendanceResponse<{
+          conversation?: ConversationRow; error?: string; delivery?: { intentId?: unknown; state?: unknown };
+        }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/messages`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ intentId, reconcileOnly: true }) }));
+        if (!result || signal.aborted) return false;
+        const { response, data } = result;
+        if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+          mergeConversation(data.conversation, "manual-text-reconciled", signal);
+          if (textIntents.peek(conversationId) === intentId) textIntents.complete(conversationId);
+          clearPendingTextPreview(signal, intentId);
+          signalAttendanceUpdate();
+          setTextDeliveryNotice(current => current?.intentId === intentId ? null : current);
+          setAppError("");
+          return true;
         }
-        setTextDeliveryNotice({ conversationId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." }); return false;
+        if (textIntents.peek(conversationId) === intentId) {
+          setTextDeliveryNotice({ signal, intentId, message: data?.error ?? "Resultado ainda incerto. Não reenvie automaticamente." });
+        }
+        return false;
       });
-    } catch { setAppError("Não foi possível verificar o envio. A intenção anterior foi preservada."); }
+    } catch { if (!signal.aborted) setAppError("Não foi possível verificar o envio. A intenção anterior foi preservada."); }
   }
 
   function startAnotherTextIntent() {
     const conversationId = selectedConversation?.id;
     if (!conversationId || !window.confirm("A mensagem anterior pode ter sido aceita. Uma nova intenção pode duplicá-la. Continue apenas se deseja um novo envio independente.")) return;
-    try { textIntents.abandon(conversationId); setTextDeliveryNotice(null); setAppError(""); }
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return;
+    try { textIntents.abandon(conversationId); clearPendingTextPreview(signal); setTextDeliveryNotice(null); setAppError(""); }
     catch { setAppError("Aguarde a solicitação em andamento antes de criar outra intenção."); }
   }
-  async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false) {
-    const formData = new FormData();
-    formData.set("file", file);
-    if (caption?.trim()) formData.set("caption", caption.trim());
-    if (recordedAudio) formData.set("recordedAudio", "true");
-
-    const response = await fetch(`/api/conversations/${conversationId}/messages/media`, {
-      method: "POST",
-      body: formData
-    });
-
-    if (!response.ok) {
-      const data = (await response.json().catch(() => null)) as
-        | { error?: string }
-        | null;
-      throw new Error(data?.error ?? "Nao foi possivel enviar arquivo.");
+  async function mediaRequest(conversationId: string, form: FormData, intentId: string, signal: AbortSignal) {
+    try {
+      const result = await withAttendanceDeadline(deadline => readScopedAttendanceResponse<{
+        conversation?: ConversationRow; error?: string; delivery?: MediaDeliveryState
+      }>(deadline, () => mutateAttendance(`/api/conversations/${conversationId}/messages/media`, { method: "POST", body: form, signal: deadline })), signal, 180_000);
+      if (!result || signal.aborted) return false;
+      const { response, data } = result;
+      if ([401, 403, 404].includes(response.status)) {
+        if (response.status === 401) setSession(null); else setSelectedConversation(null);
+        return false;
+      }
+      if (response.ok && data?.conversation?.id === conversationId && confirmsTextIntent(data.delivery, intentId)) {
+        mergeConversation(data.conversation, "send-media-response", signal);
+        if (data.delivery?.providerStatus === "failed") {
+          setMediaDeliveryNotice({ signal, intentId, delivery: data.delivery, message: "Falha de entrega confirmada no histórico. Preserve o arquivo; para uma nova tentativa, escolha criar outra intenção de mídia." });
+          signalAttendanceUpdate();return false;
+        }
+        if (mediaIntents.peek(conversationId) === intentId) mediaIntents.complete(conversationId);
+        setMediaDeliveryNotice({ signal, intentId, delivery: data.delivery, confirmed: true, message: "Mídia enviada e confirmada no histórico." });
+        signalAttendanceUpdate(); return true;
+      }
+      setMediaDeliveryNotice({ signal, intentId, delivery: data?.delivery?.intentId === intentId ? data.delivery : undefined,
+        message: data?.error ?? "Resultado da mídia incerto. Verifique o envio anterior sem reenviar." });
+      return false;
+    } catch {
+      if (!signal.aborted) setMediaDeliveryNotice({ signal, intentId, message: "Resultado da mídia incerto. Preserve o arquivo e verifique sem reenviar." });
+      return false;
     }
-
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "send-media-response");
+  }
+  async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false, replyToMessageId?: string) {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    if (signal.aborted) return false;
+    return mediaIntents.runFile(conversationId, file, { caption: caption?.trim(), recordedAudio, replyToMessageId }, async intentId => {
+      const retryUpload = mediaDeliveryNotice?.intentId === intentId && mediaDeliveryNotice.delivery?.canRetryUpload;
+      const form = new FormData();form.set("file", file);form.set("intentId", intentId);
+      if (caption?.trim()) form.set("caption", caption.trim());
+      if (recordedAudio) form.set("recordedAudio", "true");
+      if (replyToMessageId) form.set("replyToMessageId", replyToMessageId);
+      if (retryUpload) form.set("retryUpload", "true");
+      setMediaDeliveryNotice({ signal, intentId, message: "Enviando mídia…" });
+      return mediaRequest(conversationId, form, intentId, signal);
+    }).catch(error => {
+      if (!signal.aborted) setAppError(error instanceof Error ? error.message : "Não foi possível preparar esta intenção de mídia.");
+      return false;
+    });
+  }
+  async function verifyPendingMedia() {
+    const conversationId = selectedConversationRef.current;
+    if (!conversationId) return;
+    const signal = attendanceScope.conversationSignal(conversationId);
+    try {
+      if (!mediaIntents.peek(conversationId)) return;
+      await mediaIntents.run(conversationId, intentId => {
+        const form = new FormData();form.set("intentId", intentId);form.set("reconcileOnly", "true");
+        return mediaRequest(conversationId, form, intentId, signal);
+      });
+    } catch { if (!signal.aborted) setAppError("Não foi possível verificar a intenção de mídia."); }
+  }
+  function startAnotherMediaIntent() {
+    const id = selectedConversationRef.current;
+    if (!id || !window.confirm("O envio anterior pode ter sido aceito. Uma nova intenção pode duplicar a mídia. Deseja continuar?")) return;
+    try { mediaIntents.abandon(id);setMediaDeliveryNotice(null); }
+    catch { setAppError("Aguarde a solicitação de mídia em andamento."); }
   }
 
   async function handleLoadTemplates(conversationId: string) {
@@ -3581,53 +3814,57 @@ export default function Home() {
     conversationId: string,
     payload: { templateName: string; language: string; variables: string[] }
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}/messages/template`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/messages/template`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       throw new Error(data?.error ?? "Nao foi possivel enviar template.");
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "send-template-response");
+    mergeConversation(data.conversation, "send-template-response", signal);
+    if (selectedConversationRef.current === conversationId) signalAttendanceUpdate();
   }
 
   async function handleAddConversationTags(conversationId: string, tagIds: string[]) {
     if (!tagIds.length) return;
 
-    const response = await fetch(`/api/conversations/${conversationId}/tags`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/tags`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ tagIds, mode: "append" })
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel aplicar tag na conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "add-tags");
+    mergeConversation(data.conversation, "add-tags", signal);
   }
 
   async function handleRemoveConversationTag(conversationId: string, tagId: string) {
-    const response = await fetch(`/api/conversations/${conversationId}/tags/${tagId}`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/tags/${tagId}`, {
       method: "DELETE"
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel remover tag da conversa.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "remove-tag");
+    mergeConversation(data.conversation, "remove-tag", signal);
   }
 
   async function handleAnalyzeConversation(
@@ -3635,7 +3872,9 @@ export default function Home() {
     replyToMessageId?: string,
     autoDraft?: { triggerMessageId: string; isCurrent: () => boolean }
   ) {
-    if (aiRequestControllersRef.current[conversationId] ||
+    const scope = attendanceScope.conversationSignal(conversationId);
+    const sessionScope = attendanceScope.sessionSignal();
+    if (scope.aborted || aiRequestControllersRef.current[conversationId] ||
         (autoDraft && !autoDraft.isCurrent())) return;
     let requestId = 0;
     const started = startAiReplyRequestSynchronously({
@@ -3650,6 +3889,8 @@ export default function Home() {
 
     const controller = new AbortController();
     aiRequestControllersRef.current[conversationId] = controller;
+    const cancel = () => controller.abort();
+    scope.addEventListener("abort", cancel, { once: true });
     dispatchAiReplyState({ type: "begin", conversationId, requestId });
     try {
       const response = await fetch(`/api/conversations/${conversationId}/ai`, {
@@ -3666,7 +3907,7 @@ export default function Home() {
         const data = (await response.json().catch(() => null)) as
           | { error?: string; code?: string }
           | null;
-        if (autoDraft && !autoDraft.isCurrent()) return;
+        if (scope.aborted || autoDraft && !autoDraft.isCurrent()) return;
         if (autoDraft && isExpectedAutoDraftSkip(response.status, data?.code)) return;
         dispatchAiReplyState({
           type: "error",
@@ -3678,7 +3919,7 @@ export default function Home() {
       }
 
       const data = (await response.json()) as { analysis: AiAnalysis };
-      if (autoDraft && !autoDraft.isCurrent()) return;
+      if (scope.aborted || autoDraft && !autoDraft.isCurrent()) return;
       autoDraftPresentedRef.current[conversationId] = autoDraft?.triggerMessageId;
       dispatchAiReplyState({
         type: "success",
@@ -3688,7 +3929,7 @@ export default function Home() {
       });
     } catch (error) {
       const safeError = aiReplyErrorMessage(error);
-      if (safeError && (!autoDraft || autoDraft.isCurrent())) {
+      if (!scope.aborted && safeError && (!autoDraft || autoDraft.isCurrent())) {
         dispatchAiReplyState({
           type: "error",
           conversationId,
@@ -3697,10 +3938,11 @@ export default function Home() {
         });
       }
     } finally {
+      scope.removeEventListener("abort", cancel);
       if (aiRequestControllersRef.current[conversationId] === controller) {
         delete aiRequestControllersRef.current[conversationId];
       }
-      dispatchAiReplyState({ type: "finish", conversationId, requestId });
+      if (!sessionScope.aborted) dispatchAiReplyState({ type: "finish", conversationId, requestId });
       autoDraftControllerRef.current?.notifyIdle();
     }
   }
@@ -3715,19 +3957,20 @@ export default function Home() {
     conversationId: string,
     payload: { mode?: AiMode | null; paused?: boolean }
   ) {
-    const response = await fetch(`/api/conversations/${conversationId}/ai-mode`, {
+    const signal = attendanceScope.conversationSignal(conversationId);
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => mutateAttendance(`/api/conversations/${conversationId}/ai-mode`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation || data.conversation.id !== conversationId) {
       setAppError("Nao foi possivel atualizar o modo da IA.");
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "ai-mode");
+    mergeConversation(data.conversation, "ai-mode", signal);
   }
 
   async function handleSimulateInboundMessage(payload: {
@@ -3736,13 +3979,15 @@ export default function Home() {
     phone: string;
     message: string;
   }) {
-    const response = await fetch("/api/channels/simulate", {
+    const signal = attendanceScope.viewSignal();
+    const result = await readScopedAttendanceResponse<{ conversation?: ConversationRow; error?: string }>(signal, () => fetch("/api/channels/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
-
-    if (!response.ok) {
+    }));
+    if (!result || signal.aborted) return;
+    const { response, data } = result;
+    if (!response.ok || !data?.conversation) {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
@@ -3750,8 +3995,7 @@ export default function Home() {
       return;
     }
 
-    const data = (await response.json()) as { conversation: ConversationRow };
-    mergeConversation(data.conversation, "simulate-inbound");
+    mergeConversation(data.conversation, "simulate-inbound", signal);
     setConversationFilters({ search: "", status: "OPEN", tagIds: [], assignedTo: "default" });
     await loadConversations({ search: "", status: "OPEN", tagIds: [], assignedTo: "default" });
     void loadContacts(contactFilters);
@@ -4005,7 +4249,7 @@ export default function Home() {
 
   useEffect(() => {
     void loadSession();
-  }, []);
+  }, [loadSession]);
 
   useEffect(() => {
     if (!session) return;
@@ -4124,31 +4368,29 @@ export default function Home() {
     if (!session || active !== "atendimento") return;
 
     const interval = window.setInterval(() => {
-      void refreshConversation();
-
-      if (document.hidden || conversationSearchSettlingRef.current) {
-        return;
+      if (!document.hidden && !conversationSearchSettlingRef.current) {
+        void loadConversations(conversationFilters, { silent: true });
       }
-
-      void loadConversations(conversationFilters, { silent: true });
     }, 3000);
-
     return () => window.clearInterval(interval);
-  }, [active, conversationFilters, loadConversations, refreshConversation, session]);
+  }, [active, conversationFilters, loadConversations, session]);
 
   useEffect(() => {
     if (!session) return;
 
     if (typeof window !== "undefined" && "EventSource" in window) {
+      const scope = attendanceScope.sessionSignal();
       const events = new EventSource("/api/notifications/stream");
 
       events.addEventListener("new_inbound_message", (event) => {
+        if (scope.aborted) return;
         const notification = JSON.parse((event as MessageEvent).data) as NotificationRow;
         handleIncomingNotification(notification);
       });
 
+      events.onopen = () => { if (!scope.aborted) signalAttendanceUpdate(); };
       events.onerror = () => {
-        void loadNotifications();
+        if (!scope.aborted) void loadNotifications();
       };
 
       return () => events.close();
@@ -4159,7 +4401,7 @@ export default function Home() {
     }, 3000);
 
     return () => globalThis.clearInterval(interval);
-  }, [handleIncomingNotification, loadNotifications, session]);
+  }, [attendanceScope, handleIncomingNotification, loadNotifications, session, signalAttendanceUpdate]);
 
   useEffect(() => {
     if (!session) return;
@@ -4509,13 +4751,22 @@ export default function Home() {
               {appError}
             </div>
           )}
-          {active === "atendimento" && textDeliveryNotice && textDeliveryNotice.conversationId === selectedConversation?.id && (
+          {active === "atendimento" && historyId && !history?.denied && textDeliveryNotice && !textDeliveryNotice.signal.aborted && (
             <div role="status" className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <p>{textDeliveryNotice.message}</p>
               <div className="mt-2 flex flex-wrap gap-3">
                 <button type="button" className="font-semibold underline" onClick={() => void verifyPendingText()}>Verificar envio sem reenviar</button>
                 <button type="button" className="underline" onClick={startAnotherTextIntent}>Criar outra intenção de envio</button>
               </div>
+            </div>
+          )}
+          {active === "atendimento" && historyId && !history?.denied && mediaDeliveryNotice && !mediaDeliveryNotice.signal.aborted && (
+            <div role="status" className="mb-3 shrink-0 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              <p>{mediaDeliveryNotice.message}</p>
+              {!mediaDeliveryNotice.confirmed && <div className="mt-2 flex flex-wrap gap-3">
+                <button type="button" className="font-semibold underline" onClick={() => void verifyPendingMedia()}>Verificar mídia sem reenviar</button>
+                <button type="button" className="underline" onClick={startAnotherMediaIntent}>Criar outra intenção de mídia</button>
+              </div>}
             </div>
           )}
           {active === "dashboard" && (
@@ -4539,6 +4790,7 @@ export default function Home() {
           {active === "atendimento" && (
             <div className="min-h-0 flex-1 overflow-hidden">
               <Atendimento
+                key={attendanceUserKey}
                 leftSidebarCollapsed={leftSidebarCollapsed}
                 conversations={conversationList}
                 channels={channels}
@@ -4563,6 +4815,10 @@ export default function Home() {
                   await openConversationById(metaConversationId);
                 }}
                 selectedConversation={selectedConversation}
+                messageHistory={history}
+                captureAttendanceView={() => attendanceScope.viewSignal()}
+                onLoadOlderMessages={() => void messageHistory.load("older")}
+                onRetryMessages={() => void messageHistory.load(history?.error ?? "initial")}
                 highlightedConversationId={highlightedConversationId}
                 onFiltersChange={setConversationFilters}
                 onSearchSettlingChange={handleConversationSearchSettlingChange}
@@ -4572,6 +4828,7 @@ export default function Home() {
                 onTransferConversation={handleTransferConversation}
                 onSendMessage={handleSendMessage}
                 onSendMedia={handleSendMedia}
+                completedMediaIntent={mediaDeliveryNotice && !mediaDeliveryNotice.signal.aborted && mediaDeliveryNotice.confirmed ? mediaDeliveryNotice.intentId : null}
                 onLoadTemplates={handleLoadTemplates}
                 onSendTemplate={handleSendTemplate}
                 onUpdateStatus={handleConversationStatus}
@@ -6530,6 +6787,10 @@ function Atendimento({
   loading,
   hasMore, loadingMore, pageError, onLoadMore, onRetryList, onCanaryStarted,
   selectedConversation,
+  messageHistory,
+  captureAttendanceView,
+  onLoadOlderMessages,
+  onRetryMessages,
   highlightedConversationId,
   onFiltersChange,
   onSearchSettlingChange,
@@ -6539,6 +6800,7 @@ function Atendimento({
   onTransferConversation,
   onSendMessage,
   onSendMedia,
+  completedMediaIntent,
   onLoadTemplates,
   onSendTemplate,
   onUpdateStatus,
@@ -6570,6 +6832,10 @@ function Atendimento({
   hasMore: boolean; loadingMore: boolean; pageError: string; onLoadMore: () => void; onRetryList: () => void;
   onCanaryStarted: (metaConversationId: string) => Promise<void>;
   selectedConversation: ConversationRow | null;
+  messageHistory: AttendanceTimelineStatus | null;
+  captureAttendanceView: () => AbortSignal;
+  onLoadOlderMessages: () => void;
+  onRetryMessages: () => void;
   highlightedConversationId?: string | null;
   onFiltersChange: (filters: { search: string; status: string; tagIds: string[]; assignedTo: string }) => void;
   onSearchSettlingChange?: (settling: boolean) => void;
@@ -6582,7 +6848,8 @@ function Atendimento({
     body: string,
     replyToMessageId?: string
   ) => Promise<boolean>;
-  onSendMedia: (conversationId: string, file: File, caption?: string, recordedAudio?: boolean) => Promise<void>;
+  onSendMedia: (conversationId: string, file: File, caption?: string, recordedAudio?: boolean, replyToMessageId?: string) => Promise<boolean>;
+  completedMediaIntent: string | null;
   onLoadTemplates: (conversationId: string) => Promise<WhatsAppTemplateRow[]>;
   onSendTemplate: (
     conversationId: string,
@@ -6617,6 +6884,7 @@ function Atendimento({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ConversationMessageRow | null>(null);
   const [sendingAttachment, setSendingAttachment] = useState(false);
+  const mediaFilesInFlight = useRef(new Map<string, File>());
   const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
@@ -6627,8 +6895,18 @@ function Atendimento({
   const [selectedTemplate, setSelectedTemplate] = useState<WhatsAppTemplateRow | null>(null);
   const [templateValues, setTemplateValues] = useState<string[]>([]);
   const [templateVariableDialogOpen, setTemplateVariableDialogOpen] = useState(false);
-  const [filePreview, setFilePreview] = useState<{ file: File; url?: string } | null>(null);
-  const [audioPreview, setAudioPreview] = useState<{ file: File; url: string } | null>(null);
+  const { filePreview, audioPreview, setFilePreview, setAudioPreview } = useAttendanceAttachments(selectedConversation?.id ?? null);
+  const currentMediaFiles = useRef({ file: filePreview?.file, audio: audioPreview?.file });
+  currentMediaFiles.current = { file: filePreview?.file, audio: audioPreview?.file };
+  useEffect(() => {
+    const id = selectedConversation?.id;
+    if (!id || !completedMediaIntent) return;
+    const sent = mediaFilesInFlight.current.get(id);
+    if (!sent) return;
+    mediaFilesInFlight.current.delete(id);
+    if (currentMediaFiles.current.file === sent) setFilePreview(null);
+    if (currentMediaFiles.current.audio === sent) setAudioPreview(null);
+  }, [completedMediaIntent, selectedConversation?.id, setFilePreview, setAudioPreview]);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferSaving, setTransferSaving] = useState(false);
   const [transferError, setTransferError] = useState("");
@@ -6669,7 +6947,10 @@ function Atendimento({
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [copyToast, setCopyToast] = useState<{ message: string; tone: "success" | "error" } | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const { viewport, onScroll: onTimelineScroll } = useAttendanceTimelineScroll(
+    selectedConversation?.id, selectedConversation?.messages, mobileConversationOpen,
+    messageHistory?.hasOlder && !messageHistory.busy && !messageHistory.error ? onLoadOlderMessages : undefined
+  );
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const mobileInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -6684,10 +6965,6 @@ function Atendimento({
   const opportunityRequestIdRef = useRef(0);
   const copyToastTimeoutRef = useRef<number | null>(null);
   const activeConversationId = selectedConversation?.id ?? null;
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ block: "end" });
-  }, [selectedConversation?.id, selectedConversation?.messages.length]);
 
   useEffect(() => {
     setFollowUpSuccess("");
@@ -6760,7 +7037,21 @@ function Atendimento({
     setTemplates([]);
     setTemplateSearch("");
     setTemplatesLoading(false);
-  }, [selectedConversation?.id]);
+    setSendingMessage(false);
+    setSendingAttachment(false);
+    setRetryingMessageId(null);
+    setAssigningConversationId(null);
+    setTransferOpen(false);
+    setTransferSaving(false);
+    setUnassignOpen(false);
+    setUnassignSaving(false);
+    setContactEditOpen(false);
+    setContactEditSaving(false);
+    setInternalNoteSaving(false);
+    setFollowUpOpen(false);
+    setFollowUpSaving(false);
+    setComposerError("");
+  }, [selectedConversation?.id, selectedConversation?.channelId]);
 
   useEffect(() => {
     setInternalNote("");
@@ -6886,15 +7177,16 @@ function Atendimento({
   useEffect(() => {
     return () => {
       clearRecordingTimer();
-      if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
-      if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
+      mediaRecorderRef.current?.stream.getTracks().forEach(track => track.stop());
+      mediaRecorderRef.current = null;
     };
-  }, [audioPreview?.url, filePreview?.url]);
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (sendingMessage || !selectedConversation || !message.trim()) return;
 
+    const scope = captureAttendanceView();
     const conversationId = selectedConversation.id;
     const messageToSend = message;
     const replyToSend = replyingTo;
@@ -6906,7 +7198,7 @@ function Atendimento({
         messageToSend,
         replyToSend?.id
       );
-      if (sent) {
+      if (sent && !scope.aborted) {
         setMessage((current) =>
           selectedConversationIdRef.current === conversationId
             ? current.startsWith(messageToSend)
@@ -6936,11 +7228,19 @@ function Atendimento({
         }
       }
     } finally {
-      setSendingMessage(false);
+      if (!scope.aborted) setSendingMessage(false);
     }
   }
 
-  function selectReplyMessage(messageToReply: ConversationMessageRow) {
+  const focusComposerInput = useCallback(() => {
+    const shouldUseMobileInput =
+      typeof window !== "undefined" && window.matchMedia("(max-width: 1279px)").matches;
+    const target = shouldUseMobileInput ? mobileInputRef.current : inputRef.current;
+
+    target?.focus();
+  }, []);
+
+  const selectReplyMessage = useCallback((messageToReply: ConversationMessageRow) => {
     const conversationId = selectedConversationIdRef.current;
     if (
       !conversationId ||
@@ -6954,7 +7254,7 @@ function Atendimento({
     repliesByConversationRef.current[conversationId] = messageToReply;
     setReplyingTo(messageToReply);
     window.requestAnimationFrame(focusComposerInput);
-  }
+  }, [focusComposerInput]);
 
   function cancelReply() {
     const conversationId = selectedConversationIdRef.current;
@@ -7011,45 +7311,22 @@ function Atendimento({
       event.currentTarget.form?.requestSubmit();
     }
   }
-  function focusComposerInput() {
-    const shouldUseMobileInput =
-      typeof window !== "undefined" && window.matchMedia("(max-width: 1279px)").matches;
-    const target = shouldUseMobileInput ? mobileInputRef.current : inputRef.current;
+  const retryFailedTextMessage = useCallback(async (message: ConversationMessageRow) => {
+    if (!activeConversationId || retryingMessageId) return;
 
-    target?.focus();
-  }
-
-  function getRetryableFailedTextBody(message: ConversationMessageRow) {
-    const type = message.type?.trim().toLowerCase() ?? "text";
-    const status = message.status?.trim().toLowerCase();
-
-    if (message.direction !== "outbound" || status !== "failed" || type !== "text") {
-      return null;
-    }
-
-    const failureSuffixIndex = message.body.lastIndexOf("\n\nFalha:");
-    const originalBody =
-      failureSuffixIndex >= 0 ? message.body.slice(0, failureSuffixIndex) : message.body;
-    const trimmedBody = originalBody.trim();
-
-    return trimmedBody || null;
-  }
-
-  async function retryFailedTextMessage(message: ConversationMessageRow) {
-    if (!selectedConversation || retryingMessageId) return;
-
-    const conversationId = selectedConversation.id;
+    const conversationId = activeConversationId;
     const originalBody = getRetryableFailedTextBody(message);
 
     if (!originalBody) return;
 
+    const scope = captureAttendanceView();
     setRetryingMessageId(message.id);
     try {
       await onSendMessage(conversationId, originalBody);
     } finally {
-      setRetryingMessageId((current) => (current === message.id ? null : current));
+      if (!scope.aborted) setRetryingMessageId((current) => (current === message.id ? null : current));
     }
-  }
+  }, [activeConversationId, captureAttendanceView, onSendMessage, retryingMessageId]);
 
   function insertEmoji(emoji: string) {
     updateComposerMessage((current) => `${current}${emoji}`);
@@ -7076,6 +7353,8 @@ function Atendimento({
   }
 
   async function startRecording() {
+    const recordingConversationId = selectedConversation?.id;
+    if (!recordingConversationId) return;
     setComposerError("");
     if (!navigator.mediaDevices?.getUserMedia) {
       setComposerError("Este navegador nao suporta gravacao de audio.");
@@ -7084,6 +7363,10 @@ function Atendimento({
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (selectedConversationIdRef.current !== recordingConversationId) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       const preferredMimeType = preferredRecordingMimeTypes.find((mimeType) => MediaRecorder.isTypeSupported(mimeType));
       const recorder = new MediaRecorder(
         stream,
@@ -7104,7 +7387,6 @@ function Atendimento({
         stream.getTracks().forEach((track) => track.stop());
         try {
           const file = createRecordedAudioFile(audioChunksRef.current, recorder.mimeType, `audio-${Date.now()}`);
-          if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
           setAudioPreview({ file, url: URL.createObjectURL(file) });
         } catch (error) {
           setAudioPreview(null);
@@ -7154,7 +7436,6 @@ function Atendimento({
       setComposerError("Arquivo acima do limite de 16 MB.");
       return;
     }
-    if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
     setFilePreview({
       file,
       url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined
@@ -7165,16 +7446,19 @@ function Atendimento({
     if (!selectedConversation || sendingAttachment) return;
     setSendingAttachment(true);
     setComposerError("");
+    const scope = captureAttendanceView();
     try {
-      await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio);
-      if (filePreview?.url) URL.revokeObjectURL(filePreview.url);
-      if (audioPreview?.url) URL.revokeObjectURL(audioPreview.url);
-      setFilePreview(null);
-      setAudioPreview(null);
+      mediaFilesInFlight.current.set(selectedConversation.id, preview.file);
+      const confirmed = await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio, replyingTo?.id);
+      if (scope.aborted) return;
+      if (!confirmed) return;
+      if (currentMediaFiles.current.file === preview.file) setFilePreview(null);
+      if (currentMediaFiles.current.audio === preview.file) setAudioPreview(null);
+      mediaFilesInFlight.current.delete(selectedConversation.id);
     } catch (error) {
-      setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
+      if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
     } finally {
-      setSendingAttachment(false);
+      if (!scope.aborted) setSendingAttachment(false);
     }
   }
 
@@ -7247,17 +7531,19 @@ function Atendimento({
     if (!selectedConversation || !selectedTemplate || sendingAttachment) return;
     setSendingAttachment(true);
     setComposerError("");
+    const scope = captureAttendanceView();
     try {
       await onSendTemplate(selectedConversation.id, {
         templateName: selectedTemplate.name,
         language: selectedTemplate.language,
         variables: values
       });
+      if (scope.aborted) return;
       closeTemplatesPanel();
     } catch (error) {
-      setComposerError(error instanceof Error ? error.message : "Falha ao enviar template.");
+      if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar template.");
     } finally {
-      setSendingAttachment(false);
+      if (!scope.aborted) setSendingAttachment(false);
     }
   }
 
@@ -7347,22 +7633,26 @@ function Atendimento({
     if (!selectedConversation) return;
     setTransferSaving(true);
     setTransferError("");
+    const scope = captureAttendanceView();
     try {
       await onTransferConversation(selectedConversation.id, userId);
+      if (scope.aborted) return;
       setTransferOpen(false);
     } catch (error) {
-      setTransferError(error instanceof Error ? error.message : "Falha ao transferir atendimento.");
+      if (!scope.aborted) setTransferError(error instanceof Error ? error.message : "Falha ao transferir atendimento.");
     } finally {
-      setTransferSaving(false);
+      if (!scope.aborted) setTransferSaving(false);
     }
   }
 
   async function submitAssign(conversationId: string, userId?: string) {
     setAssigningConversationId(conversationId);
+    const scope = captureAttendanceView();
     try {
       await onAssignConversation(conversationId, userId);
+      if (scope.aborted) return;
     } finally {
-      setAssigningConversationId(null);
+      if (!scope.aborted) setAssigningConversationId(null);
     }
   }
 
@@ -7434,11 +7724,13 @@ function Atendimento({
     setContactEditSaving(true);
     setContactEditError("");
 
+    const scope = captureAttendanceView();
     try {
       const updated = await onUpdateContact(selectedConversation.contact.id, {
         name: contactEditForm.name,
         cpf: contactEditForm.cpf
       });
+      if (scope.aborted) return;
 
       if (updated) {
         setContactEditOpen(false);
@@ -7446,11 +7738,11 @@ function Atendimento({
         setContactEditError("Nao foi possivel atualizar o contato.");
       }
     } catch (error) {
-      setContactEditError(
+      if (!scope.aborted) setContactEditError(
         error instanceof Error ? error.message : "Nao foi possivel atualizar o contato."
       );
     } finally {
-      setContactEditSaving(false);
+      if (!scope.aborted) setContactEditSaving(false);
     }
   }
 
@@ -7461,6 +7753,7 @@ function Atendimento({
     setInternalNoteStatus("");
     setInternalNoteError("");
 
+    const scope = captureAttendanceView();
     try {
       const response = await fetch(
         "/api/contacts/" + encodeURIComponent(selectedConversation.contact.id) + "/notes",
@@ -7476,6 +7769,7 @@ function Atendimento({
         | { note?: InternalNoteRow; error?: string }
         | null;
 
+      if (scope.aborted) return;
       if (!response.ok || !data?.note) {
         throw new Error(data?.error ?? "Nao foi possivel salvar a observacao.");
       }
@@ -7484,11 +7778,11 @@ function Atendimento({
       setInternalNote("");
       setInternalNoteStatus("Observacao salva.");
     } catch (error) {
-      setInternalNoteError(
+      if (!scope.aborted) setInternalNoteError(
         error instanceof Error ? error.message : "Nao foi possivel salvar a observacao."
       );
     } finally {
-      setInternalNoteSaving(false);
+      if (!scope.aborted) setInternalNoteSaving(false);
     }
   }
 
@@ -7505,6 +7799,7 @@ function Atendimento({
     setFollowUpError("");
     setFollowUpSuccess("");
 
+    const scope = captureAttendanceView();
     try {
       const response = await fetch("/api/tasks", {
         method: "POST",
@@ -7525,26 +7820,29 @@ function Atendimento({
         throw new Error(data?.error ?? "Nao foi possivel agendar o retorno.");
       }
 
+      if (scope.aborted) return;
       notifyTaskChanges();
       setFollowUpOpen(false);
       setFollowUpSuccess("Retorno agendado");
     } catch (error) {
-      setFollowUpError(
+      if (!scope.aborted) setFollowUpError(
         error instanceof Error ? error.message : "Nao foi possivel agendar o retorno."
       );
     } finally {
-      setFollowUpSaving(false);
+      if (!scope.aborted) setFollowUpSaving(false);
     }
   }
 
   async function submitUnassign() {
     if (!selectedConversation) return;
     setUnassignSaving(true);
+    const scope = captureAttendanceView();
     try {
       await onUnassignConversation(selectedConversation.id);
+      if (scope.aborted) return;
       setUnassignOpen(false);
     } finally {
-      setUnassignSaving(false);
+      if (!scope.aborted) setUnassignSaving(false);
     }
   }
 
@@ -7672,14 +7970,14 @@ function Atendimento({
   return (
     <div
       className={clsx(
-        "grid h-full min-h-0 gap-3 overflow-hidden transition-[grid-template-columns] duration-300 ease-out md:gap-4",
+        "grid h-full min-h-0 grid-cols-[minmax(0,1fr)] gap-3 overflow-hidden transition-[grid-template-columns] duration-300 ease-out md:gap-4",
         aiSidebarCollapsed
           ? leftSidebarCollapsed
-            ? "xl:grid-cols-[400px_minmax(0,1fr)_64px]"
-            : "xl:grid-cols-[340px_minmax(0,1fr)_64px]"
+            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_64px]"
+            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_64px]"
           : leftSidebarCollapsed
-            ? "xl:grid-cols-[400px_minmax(0,1fr)_320px]"
-            : "xl:grid-cols-[340px_minmax(0,1fr)_320px]"
+            ? "xl:grid-cols-[clamp(17rem,25vw,25rem)_minmax(0,1fr)_clamp(17rem,16.67vw,20rem)]"
+            : "xl:grid-cols-[clamp(16rem,21vw,21.25rem)_minmax(0,1fr)_clamp(17rem,16.67vw,20rem)]"
       )}
     >
       {transferOpen && selectedConversation && (
@@ -7789,106 +8087,29 @@ function Atendimento({
           </div>
         )}
         {selectedConversation && (
-          <div className="flex shrink-0 flex-col gap-2 border-b border-line/70 px-3 py-2 xl:hidden">
-            <div className="flex min-w-0 items-center gap-2">
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
-                onClick={() => {
-                  setMobileConversationOpen(false);
-                  setMobileDetailsOpen(false);
-                  setMobileActionsOpen(false);
-                }}
-              >
-                <ArrowRight className="h-4 w-4 rotate-180" />
-                Voltar
-              </button>
-              <div className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-50 text-sm font-black text-slate-700 shadow-sm ring-1 ring-slate-200">
-                {formatContactNameForUi(selectedConversation.contact.name)
-                  .slice(0, 1)
-                  .toUpperCase() || "C"}
-                <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-white bg-emerald-500 ring-1 ring-emerald-100" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h3 className="truncate text-sm font-black leading-5 text-slate-950">
-                  {formatContactNameForUi(selectedConversation.contact.name)}
-                </h3>
-                <p className="truncate text-xs font-medium text-slate-500">
-                  {selectedConversation.contact.phone ? (
-                    <button
-                      type="button"
-                      className="min-w-0 truncate rounded-sm text-left hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
-                      title="Clique para copiar"
-                      aria-label={`Copiar telefone ${formatPhoneForHeader(selectedConversation.contact.phone) || selectedConversation.contact.phone}`}
-                      onClick={() =>
-                        void copyConversationHeaderValue({
-                          label: "telefone",
-                          successMessage: "Telefone copiado",
-                          value: selectedConversation.contact.phone
-                        })
-                      }
-                    >
-                      {selectedConversation.contact.phone}
-                    </button>
-                  ) : (
-                    selectedConversation.contact.phone
-                  )}
-                </p>
-              </div>
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800"
-                onClick={() => setMobileActionsOpen(true)}
-              >
-                Ações
-              </button>
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-blue-200 hover:bg-blue-50 hover:text-brand"
-                onClick={() => setMobileDetailsOpen(true)}
-              >
-                Detalhes
-              </button>
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="shrink-0 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 shadow-sm">
-                {conversationStatusLabels[selectedConversation.status] ?? selectedConversation.status}
-              </span>
-              <span
-                className="min-w-0 truncate rounded-full border border-blue-100 bg-blue-50/70 px-2 py-0.5 text-[11px] font-semibold text-blue-700 shadow-sm"
-                title={conversationChannelLabel ?? undefined}
-              >
-                {conversationChannelLabel}
-              </span>
-            </div>
-          </div>
+          <AttendanceMobileHeader
+            name={formatContactNameForUi(selectedConversation.contact.name)}
+            phone={selectedConversation.contact.phone}
+            phoneLabel={selectedContactPhoneLabel}
+            statusLabel={conversationStatusLabels[selectedConversation.status]}
+            channelLabel={conversationChannelLabel}
+            onBack={() => {
+              setMobileConversationOpen(false);
+              setMobileDetailsOpen(false);
+              setMobileActionsOpen(false);
+            }}
+            onCopyPhone={() => void copyConversationHeaderValue({
+              label: "telefone",
+              successMessage: "Telefone copiado",
+              value: selectedConversation.contact.phone
+            })}
+            onOpenActions={() => setMobileActionsOpen(true)}
+            onOpenDetails={() => setMobileDetailsOpen(true)}
+          />
         )}
 
-        <div className="hidden shrink-0 items-center gap-1 border-b border-line/70 px-2 py-1.5 md:px-3 xl:flex 2xl:gap-2 2xl:px-4">
-          <div className="flex min-w-0 w-[6rem] shrink-0 items-center gap-1 xl:w-[6.5rem] 2xl:w-[13rem] 2xl:gap-1.5">
-            {selectedConversation && (
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800 xl:hidden"
-                onClick={() => {
-                  setMobileConversationOpen(false);
-                  setMobileDetailsOpen(false);
-                  setMobileActionsOpen(false);
-                }}
-              >
-                <ArrowRight className="h-4 w-4 rotate-180" />
-                Voltar
-              </button>
-            )}
-            {selectedConversation && (
-              <button
-                type="button"
-                className="inline-flex h-9 shrink-0 items-center rounded-full border border-line bg-white px-3 text-sm font-semibold text-slate-600 shadow-sm hover:border-blue-200 hover:bg-blue-50 hover:text-brand xl:hidden"
-                onClick={() => setMobileDetailsOpen(true)}
-              >
-                Detalhes
-              </button>
-            )}
+        <div className="hidden shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line/70 px-3 py-2 xl:flex">
+          <div className="flex min-w-[12rem] flex-1 items-center gap-2">
             <div className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full bg-slate-50 text-sm font-black text-slate-700 shadow-sm ring-1 ring-slate-200 2xl:h-10 2xl:w-10">
               {formatContactNameForUi(selectedConversation?.contact.name)
                 .slice(0, 1)
@@ -7897,7 +8118,7 @@ function Atendimento({
             </div>
             <div className="flex min-w-0 flex-1 items-center gap-1">
               <h3
-                className="min-w-0 truncate text-sm font-black leading-5 text-slate-950 2xl:text-base"
+                className="min-w-0 break-words text-sm font-black leading-5 text-slate-950 2xl:text-base"
                 title={
                   selectedConversation
                     ? formatContactNameForUi(selectedConversation.contact.name)
@@ -7920,12 +8141,9 @@ function Atendimento({
               )}
             </div>
           </div>
-          {selectedConversation && (
-            <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
-          )}
-          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden 2xl:gap-2">
+          <div className="order-last flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <p
-              className="inline-flex min-w-0 basis-[6.25rem] items-center gap-1 truncate text-xs font-semibold text-slate-700 2xl:basis-[8.75rem]"
+              className="inline-flex max-w-full items-center gap-1 text-xs font-semibold text-slate-700"
               title={selectedConversation?.contact.phone ? "Clique para copiar" : selectedContactPhoneTitle}
             >
                 {selectedConversation && <Phone className="h-3.5 w-3.5 shrink-0 text-slate-500" />}
@@ -7950,10 +8168,9 @@ function Atendimento({
                 )}
               </p>
               {selectedConversation && (
-                <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden 2xl:gap-2">
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
+                <div className="contents">
                   <span
-                    className="inline-flex min-w-[2rem] basis-[6rem] items-center gap-1 truncate text-xs font-semibold text-slate-700 2xl:basis-[7.75rem]"
+                    className="inline-flex max-w-full items-center gap-1 text-xs font-semibold text-slate-700"
                     title={
                       selectedConversation.contact.cpf
                         ? "Clique para copiar"
@@ -7981,18 +8198,16 @@ function Atendimento({
                       <span className="min-w-0 truncate">{selectedContactCpfLabel}</span>
                     )}
                   </span>
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
                   <span
-                    className="inline-flex min-w-[3rem] flex-1 items-center gap-1 truncate text-xs font-bold text-slate-800 2xl:min-w-[8rem]"
+                    className="inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-bold text-slate-800"
                     title={conversationChannelLabel ?? undefined}
                   >
                     <MessageCircle className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                     <span className="min-w-0 truncate">{conversationHeaderChannelLabel}</span>
                   </span>
-                  <span className="h-5 w-px shrink-0 bg-slate-200/80" aria-hidden="true" />
                   <span
                     className={clsx(
-                      "inline-flex min-w-[3rem] basis-[4.75rem] items-center gap-1 truncate text-xs font-semibold 2xl:basis-[8rem]",
+                      "inline-flex min-w-0 max-w-full items-center gap-1 text-xs font-semibold",
                       selectedConversation.agent
                         ? "text-slate-800"
                         : "text-slate-600"
@@ -8006,7 +8221,7 @@ function Atendimento({
               )}
           </div>
           {selectedConversation && (
-            <div className="ml-auto flex shrink-0 items-center gap-0.5 2xl:gap-2">
+            <div className="ml-auto flex max-w-full flex-wrap items-center gap-1">
               {followUpSuccess && (
                   <span className="inline-flex h-8 items-center rounded-full bg-emerald-50 px-2.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-100">
                   {followUpSuccess}
@@ -8014,7 +8229,7 @@ function Atendimento({
               )}
               <button
                 type="button"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                 onClick={openScheduledReturns}
                 title="Retorno"
               >
@@ -8022,7 +8237,7 @@ function Atendimento({
               </button>
               <button
                 type="button"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                 onClick={openFollowUp}
                 title="Agendar"
               >
@@ -8031,7 +8246,7 @@ function Atendimento({
               {!selectedConversation.agent && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-70 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 disabled:cursor-not-allowed disabled:opacity-70"
                   disabled={assigningConversationId === selectedConversation.id}
                   onClick={() => void submitAssign(selectedConversation.id)}
                   title="Assumir"
@@ -8046,7 +8261,7 @@ function Atendimento({
               {isAdmin && selectedConversation.agent && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                   onClick={() => setUnassignOpen(true)}
                   title="Devolver"
                 >
@@ -8056,7 +8271,7 @@ function Atendimento({
               {isAdmin && (
                 <button
                   type="button"
-                  className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100 2xl:h-8 2xl:w-8"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-100"
                   onClick={() => setTransferOpen(true)}
                   title="Transferir"
                 >
@@ -8071,7 +8286,7 @@ function Atendimento({
                 onRemove={(tagId) => onRemoveTag(selectedConversation.id, tagId)}
               />
               <div
-                className="relative grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-within:border-slate-300 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-blue-100 2xl:h-8 2xl:w-8"
+                className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full border border-line/80 bg-white text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 focus-within:border-slate-300 focus-within:bg-slate-50 focus-within:ring-2 focus-within:ring-blue-100"
                 title={`Status: ${
                   conversationStatusLabels[selectedConversation.status] ??
                   selectedConversation.status
@@ -8117,120 +8332,20 @@ function Atendimento({
           </div>
         )}
 
-        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain bg-[linear-gradient(180deg,#FFFFFF_0%,#F8FAFC_100%)] p-5">
-          {!selectedConversation && (
-            <div className="grid h-80 place-items-center text-center text-sm text-slate-500">
-              <div>
-                <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-blue-50 text-brand">
-                  <MessageCircle className="h-5 w-5" />
-                </div>
-                <p className="mt-3 font-medium text-slate-700">
-                  Escolha uma conversa na lista para iniciar o atendimento.
-                </p>
-              </div>
-            </div>
-          )}
-          {selectedConversation?.messages.map((item, index, messages) => {
-            const side = item.direction === "outbound" ? "right" : "left";
-            const timelineEvent = getMessageTimelineEvent(item);
-            const previousMessage = messages[index - 1] ?? null;
-            const retryableTextBody = getRetryableFailedTextBody(item);
-            const isRetryingMessage = retryingMessageId === item.id;
+        <AttendanceTimeline
+          viewport={viewport}
+          onTimelineScroll={onTimelineScroll}
+          messages={selectedConversation?.messages}
+          contactName={formatContactNameForUi(selectedConversation?.contact.name)}
+          messageHistory={messageHistory}
+          onRetryMessages={onRetryMessages}
+          onLoadOlderMessages={onLoadOlderMessages}
+          retryingMessageId={retryingMessageId}
+          selectReplyMessage={selectReplyMessage}
+          retryFailedTextMessage={retryFailedTextMessage}
+        />
 
-            return (
-              <div key={item.id} className="space-y-3">
-                {shouldShowTimelineDateSeparator(item, previousMessage) && (
-                  <TimelineDateDivider date={item.createdAt} />
-                )}
-                {timelineEvent && (
-                  <TimelineEventMarker
-                    label={timelineEvent.label}
-                    detail={timelineEvent.detail}
-                    tone={timelineEvent.tone}
-                  />
-                )}
-                <ChatBubble
-                  side={side}
-                  status={item.status}
-                  readAt={item.readAt}
-                  timestamp={formatRelativeDate(item.createdAt)}
-                  isAiMessage={item.direction === "outbound" && item.senderType === "ai"}
-                  replyTo={item.replyTo}
-                  replyAuthor={
-                    item.replyTo?.direction === "outbound"
-                      ? "Você"
-                      : item.replyTo?.direction === "inbound"
-                        ? formatContactNameForUi(selectedConversation.contact.name)
-                        : "Mensagem respondida"
-                  }
-                  onReply={
-                    item.providerMessageId && !item.id.startsWith("optimistic-")
-                      ? () => selectReplyMessage(item)
-                      : undefined
-                  }
-                >
-                  {item.type === "audio" || item.mimeType?.startsWith("audio/") ? (
-                    <AudioMessage
-                      messageId={item.id}
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "image" || item.mimeType?.startsWith("image/") ? (
-                    <ImageMessage
-                      messageId={item.id}
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "document" || isDocumentMimeType(item.mimeType) ? (
-                    <DocumentMessage
-                      messageId={item.id}
-                      body={item.body}
-                      fileName={item.fileName}
-                      mimeType={item.mimeType}
-                      mediaUrl={item.mediaUrl}
-                      hasMediaId={Boolean(item.mediaId)}
-                      side={side}
-                    />
-                  ) : item.type === "template" ? (
-                    <TemplateMessage
-                      body={item.body}
-                      mediaUrl={item.mediaUrl}
-                      templateName={item.templateName}
-                      templateLanguage={item.templateLanguage}
-                      templateVariables={item.templateVariables}
-                      side={side}
-                    />
-                  ) : (
-                    item.body
-                  )}
-                </ChatBubble>
-                {retryableTextBody && (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      aria-label="Tentar enviar novamente esta mensagem"
-                      className="inline-flex items-center gap-1.5 rounded-full border border-rose-100 bg-white px-3 py-1 text-[11px] font-bold text-rose-600 shadow-sm transition hover:border-rose-200 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
-                      disabled={isRetryingMessage}
-                      onClick={() => void retryFailedTextMessage(item)}
-                    >
-                      {isRetryingMessage && (
-                        <Loader2 aria-hidden="true" className="h-3 w-3 animate-spin" />
-                      )}
-                      {isRetryingMessage ? "Tentando..." : "Tentar novamente"}
-                    </button>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          <div ref={chatEndRef} />
-        </div>
-
-        <form className="shrink-0 border-t border-slate-200 bg-white px-2 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
+        <form className="shrink-0 overflow-x-clip border-t border-slate-200 bg-white px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
           {composerError && (
             <div role="alert" className="mb-3 rounded-2xl border border-rose-100 bg-rose-50 px-3 py-2 text-sm text-rose-700">
               {composerError}
@@ -8617,7 +8732,7 @@ function Atendimento({
             <textarea
               ref={inputRef}
               aria-label="Mensagem"
-              className="max-h-32 min-h-10 w-full resize-none overflow-y-auto bg-transparent text-sm font-medium leading-5 text-slate-800 outline-none placeholder:text-slate-500 disabled:text-slate-400 disabled:placeholder:text-slate-400"
+              className="max-h-32 min-h-10 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-sm font-medium leading-5 text-slate-800 outline-none placeholder:text-slate-500 disabled:text-slate-400 disabled:placeholder:text-slate-400"
               disabled={!selectedConversation}
               placeholder="Digite uma mensagem..."
               rows={1}
@@ -8628,7 +8743,7 @@ function Atendimento({
             <button
               type="submit"
               aria-label={sendingMessage ? "Enviando mensagem" : "Enviar mensagem"}
-              className="grid h-10 w-10 place-items-center rounded-full bg-brand text-white shadow-[0_8px_18px_rgba(37,99,235,0.25)] transition hover:bg-blue-700 active:scale-95 disabled:bg-slate-300 disabled:opacity-70 disabled:shadow-none"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand text-white shadow-[0_8px_18px_rgba(37,99,235,0.25)] transition hover:bg-blue-700 active:scale-95 disabled:bg-slate-300 disabled:opacity-70 disabled:shadow-none"
               disabled={!selectedConversation || !message.trim() || sendingMessage}
             >
               {sendingMessage ? (
@@ -8978,755 +9093,7 @@ function ConversationTagSelector({
   );
 }
 
-type TimelineEventTone = "template" | "interaction" | "media" | "error";
-
-function isSameLocalDay(first: string, second: string) {
-  const firstDate = new Date(first);
-  const secondDate = new Date(second);
-
-  return (
-    firstDate.getFullYear() === secondDate.getFullYear() &&
-    firstDate.getMonth() === secondDate.getMonth() &&
-    firstDate.getDate() === secondDate.getDate()
-  );
-}
-
-function shouldShowTimelineDateSeparator(
-  message: ConversationMessageRow,
-  previousMessage: ConversationMessageRow | null
-) {
-  if (!previousMessage) return true;
-  return !isSameLocalDay(message.createdAt, previousMessage.createdAt);
-}
-
-function formatTimelineDate(value: string) {
-  const date = new Date(value);
-  const now = new Date();
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-
-  if (isSameLocalDay(value, now.toISOString())) return "Hoje";
-  if (isSameLocalDay(value, yesterday.toISOString())) return "Ontem";
-
-  return date.toLocaleDateString("pt-BR", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric"
-  });
-}
-
-function cleanTimelineDetail(value?: string | null) {
-  if (!value) return null;
-  return value
-    .replace(/^Resposta interativa:\s*/i, "")
-    .replace(/\[Imagem no cabecalho\]/gi, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 90);
-}
-
-function getMessageTimelineEvent(message: ConversationMessageRow) {
-  const type = message.type?.toLowerCase() ?? "text";
-  const status = message.status?.toLowerCase() ?? "";
-
-  if (message.direction === "outbound" && status === "failed") {
-    return {
-      label: "Falha no envio",
-      detail: cleanTimelineDetail(message.body),
-      tone: "error" as TimelineEventTone
-    };
-  }
-
-  if (type === "button" || type === "interactive") {
-    return {
-      label: "Cliente respondeu botao",
-      detail: cleanTimelineDetail(message.body),
-      tone: "interaction" as TimelineEventTone
-    };
-  }
-
-  return null;
-}
-
-function TimelineDateDivider({ date }: { date: string }) {
-  return (
-    <div className="flex items-center justify-center">
-      <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-bold uppercase tracking-wide text-slate-500 shadow-sm">
-        {formatTimelineDate(date)}
-      </span>
-    </div>
-  );
-}
-
-function TimelineEventMarker({
-  label,
-  detail,
-  tone
-}: {
-  label: string;
-  detail?: string | null;
-  tone: TimelineEventTone;
-}) {
-  const Icon =
-    tone === "template"
-      ? Sparkles
-      : tone === "interaction"
-        ? MessageSquareText
-        : tone === "error"
-          ? AlertTriangle
-          : FileText;
-
-  return (
-    <div className="flex justify-center">
-      <div
-        className={clsx(
-          "inline-flex max-w-[86%] items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-bold shadow-sm",
-          tone === "template" && "border-blue-100 bg-blue-50 text-blue-700",
-          tone === "interaction" && "border-amber-100 bg-amber-50 text-amber-700",
-          tone === "media" && "border-slate-200 bg-white text-slate-600",
-          tone === "error" && "border-rose-100 bg-rose-50 text-rose-700"
-        )}
-      >
-        <Icon className="h-3.5 w-3.5 shrink-0" />
-        <span className="shrink-0">{label}</span>
-        {detail && (
-          <span className="min-w-0 truncate border-l border-current/20 pl-2 font-semibold opacity-80">
-            {detail}
-          </span>
-        )}
-      </div>
-    </div>
-  );
-}
-
-type ReplyPreviewSource = {
-  direction?: string | null;
-  type?: string | null;
-  body?: string | null;
-  fileName?: string | null;
-};
-
-function getReplyPreviewText(reply: ReplyPreviewSource) {
-  const type = reply.type?.trim().toLowerCase() || "text";
-  const body = reply.body?.trim();
-  const safeBody =
-    body && !/^https?:\/\/\S+$/i.test(body) ? body : null;
-  const fileName = reply.fileName?.trim();
-
-  if (type === "image") return safeBody ? `Imagem · ${safeBody}` : "Imagem";
-  if (type === "document") {
-    return fileName ? `Documento · ${fileName}` : "Documento";
-  }
-  if (type === "audio") return "Áudio";
-  if (type === "video") return safeBody ? `Vídeo · ${safeBody}` : "Vídeo";
-  if (type === "template") return safeBody || "Template";
-  return safeBody || "Mensagem respondida";
-}
-
-function ReplyQuote({
-  reply,
-  author,
-  side
-}: {
-  reply: ReplyPreviewSource;
-  author: string;
-  side: "left" | "right";
-}) {
-  return (
-    <div
-      className={clsx(
-        "mb-2 min-w-0 rounded-xl border-l-2 px-3 py-2 text-xs",
-        side === "right"
-          ? "border-white/70 bg-white/15 text-blue-50"
-          : "border-brand/70 bg-slate-50 text-slate-600"
-      )}
-    >
-      <p className={clsx("font-bold", side === "right" ? "text-white" : "text-slate-800")}>
-        {author}
-      </p>
-      <p className="mt-0.5 line-clamp-2 break-words opacity-90">
-        {getReplyPreviewText(reply)}
-      </p>
-    </div>
-  );
-}
-
-function ComposerReplyPreview({
-  message,
-  author,
-  onCancel
-}: {
-  message: ConversationMessageRow;
-  author: string;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="mb-3 flex min-w-0 items-start gap-3 rounded-2xl border border-blue-100 bg-blue-50/70 px-3 py-2.5">
-      <Reply aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-brand" />
-      <div className="min-w-0 flex-1">
-        <p className="text-xs font-bold text-slate-800">Respondendo a {author}</p>
-        <p className="mt-0.5 line-clamp-2 text-xs leading-5 text-slate-600">
-          {getReplyPreviewText(message)}
-        </p>
-      </div>
-      <button
-        type="button"
-        aria-label="Cancelar resposta à mensagem"
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-500 transition hover:bg-white hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-        onClick={onCancel}
-      >
-        <X aria-hidden="true" className="h-4 w-4" />
-      </button>
-    </div>
-  );
-}
-
-function ChatBubble({
-  side,
-  status,
-  readAt,
-  timestamp,
-  isAiMessage,
-  replyTo,
-  replyAuthor,
-  onReply,
-  children
-}: {
-  side: "left" | "right";
-  status?: string;
-  readAt?: string | null;
-  timestamp?: string;
-  isAiMessage?: boolean;
-  replyTo?: ReplyPreviewSource | null;
-  replyAuthor?: string;
-  onReply?: () => void;
-  children: React.ReactNode;
-}) {
-  const rawStatus = status?.trim().toLowerCase();
-  const normalizedStatus =
-    rawStatus === undefined || rawStatus === ""
-      ? "sent"
-      : ["sending", "sent", "delivered", "read", "failed"].includes(rawStatus)
-        ? rawStatus
-        : "unavailable";
-  const failed = normalizedStatus === "failed";
-  const showDeliveryStatus = side === "right";
-  const deliveryLabel =
-    normalizedStatus === "sending"
-      ? "Enviando..."
-      : failed
-        ? "Falhou"
-        : normalizedStatus === "read"
-          ? "Visualizada"
-          : normalizedStatus === "delivered"
-            ? "Entregue"
-            : normalizedStatus === "unavailable"
-              ? "Status indisponível"
-              : "Enviada";
-  const DeliveryIcon =
-    normalizedStatus === "sending"
-      ? Loader2
-      : failed
-        ? AlertTriangle
-        : normalizedStatus === "sent"
-          ? Check
-          : normalizedStatus === "unavailable"
-            ? Clock3
-            : CheckCheck;
-
-  return (
-    <div className={clsx("flex", side === "right" && "justify-end")}>
-      <div className="max-w-[82%] sm:max-w-[74%]">
-        <div
-          className={clsx(
-            "whitespace-pre-wrap break-words rounded-2xl px-4 py-3 text-left text-sm leading-6 shadow-sm [overflow-wrap:anywhere]",
-            failed
-              ? "rounded-br-md border border-rose-100 bg-rose-50 text-rose-700"
-              : side === "right"
-              ? "rounded-br-md bg-brand text-white"
-              : "rounded-bl-md border border-line/70 bg-white text-slate-800"
-          )}
-        >
-          {replyTo && (
-            <ReplyQuote
-              reply={replyTo}
-              author={replyAuthor || "Mensagem respondida"}
-              side={side}
-            />
-          )}
-          {children}
-        </div>
-        {(timestamp || showDeliveryStatus) && (
-          <div
-            className={clsx(
-              "mt-1 flex items-center gap-1 px-1 text-[11px] text-slate-400",
-              side === "right" && "justify-end text-right"
-            )}
-          >
-            {timestamp && <span>{timestamp}</span>}
-            {isAiMessage && (
-              <span
-                aria-label="Mensagem enviada por IA"
-                className="inline-flex items-center gap-1 font-semibold text-saffron"
-                title="Mensagem enviada por IA"
-              >
-                <Sparkles className="h-3 w-3" />
-                IA
-              </span>
-            )}
-            {onReply && (
-              <button
-                type="button"
-                aria-label="Responder a esta mensagem"
-                className="ml-1 grid h-8 w-8 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand"
-                title="Responder"
-                onClick={onReply}
-              >
-                <Reply aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            )}
-            {showDeliveryStatus && (
-              <span
-                className={clsx(
-                  "inline-flex items-center gap-1 font-medium",
-                  normalizedStatus === "read" && "text-sky-500",
-                  normalizedStatus === "delivered" && "text-slate-500",
-                  normalizedStatus === "unavailable" && "text-slate-400",
-                  failed && "text-rose-600"
-                )}
-                title={
-                  normalizedStatus === "read" && readAt
-                    ? `Visualizada ${formatRelativeDate(readAt)}`
-                    : deliveryLabel
-                }
-              >
-                <DeliveryIcon
-                  className={clsx(
-                    "h-3 w-3",
-                    normalizedStatus === "sending" && "animate-spin"
-                  )}
-                />
-                {deliveryLabel}
-              </span>
-            )}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 const commonEmojis = ["😀", "🙂", "😉", "👍", "🙏", "✅", "🔥", "🚀", "📌", "💬", "📄", "⏰", "❤️", "👏", "🤝", "💰"];
-
-function AudioMessage({
-  messageId,
-  body,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const [failed, setFailed] = useState(false);
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const label = body && !body.startsWith("[Audio:") ? body : "Audio";
-
-  return (
-    <div className="w-full min-w-[220px] max-w-sm">
-      <div className="mb-2 flex items-center gap-2 text-xs font-bold">
-        <span
-          className={clsx(
-            "grid h-7 w-7 place-items-center rounded-full",
-            side === "right" ? "bg-white/15 text-white" : "bg-blue-50 text-brand"
-          )}
-        >
-          <Mic className="h-3.5 w-3.5" />
-        </span>
-        <span className={side === "right" ? "text-white" : "text-slate-700"}>
-          {label}
-        </span>
-      </div>
-
-      {sourceUrl && !failed ? (
-        <audio
-          className={clsx(
-            "h-9 w-full min-w-0 rounded-full",
-            side === "right" && "[&::-webkit-media-controls-panel]:bg-blue-50"
-          )}
-          controls
-          preload="metadata"
-          src={sourceUrl}
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={sourceUrl || undefined}
-          download
-        >
-          Baixar audio
-        </a>
-      )}
-    </div>
-  );
-}
-
-function cleanImageCaption(body: string) {
-  return body
-    .replace(/^\[Imagem recebida\]\s*/i, "")
-    .replace(/^Imagem recebida\.?\s*/i, "")
-    .trim();
-}
-
-function ImageMessage({
-  messageId,
-  body,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const [failed, setFailed] = useState(false);
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const caption = cleanImageCaption(body);
-
-  return (
-    <div className="w-full max-w-[18rem] space-y-2 sm:max-w-sm">
-      {sourceUrl && !failed ? (
-        <a
-          className="block overflow-hidden rounded-2xl border border-white/20 bg-slate-100"
-          href={sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          <NextImage
-            src={sourceUrl}
-            alt={caption || "Imagem recebida"}
-            width={640}
-            height={640}
-            loading="lazy"
-            className="max-h-80 w-full object-contain"
-            unoptimized
-            onError={() => setFailed(true)}
-          />
-        </a>
-      ) : (
-        <div
-          className={clsx(
-            "rounded-2xl border px-3 py-2 text-sm",
-            side === "right"
-              ? "border-white/20 bg-white/10 text-white"
-              : "border-slate-200 bg-white text-slate-700 shadow-sm"
-          )}
-        >
-          Imagem recebida
-        </div>
-      )}
-
-      {caption && (
-        <p className={clsx("text-sm", side === "right" ? "text-white" : "text-slate-700")}>
-          {caption}
-        </p>
-      )}
-
-      {sourceUrl && failed && (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={sourceUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Abrir imagem
-        </a>
-      )}
-    </div>
-  );
-}
-function isDocumentMimeType(mimeType?: string | null) {
-  if (!mimeType) return false;
-  const normalized = mimeType.toLowerCase();
-  return (
-    normalized === "application/pdf" ||
-    normalized.includes("word") ||
-    normalized.includes("spreadsheet") ||
-    normalized.includes("excel") ||
-    normalized.includes("powerpoint") ||
-    normalized === "application/msword" ||
-    normalized === "text/plain"
-  );
-}
-
-function resolveDocumentName({
-  fileName,
-  body,
-  mimeType
-}: {
-  fileName?: string | null;
-  body: string;
-  mimeType?: string | null;
-}) {
-  if (fileName?.trim()) return fileName.trim();
-
-  const fromBody = body.match(/Documento recebido:\s*(.+)$/i)?.[1]?.trim();
-  if (fromBody) return fromBody;
-
-  if (mimeType === "application/pdf") return "documento.pdf";
-  return "documento";
-}
-
-function getDocumentLabel(mimeType?: string | null) {
-  const normalized = mimeType?.toLowerCase() ?? "";
-  if (normalized === "application/pdf") return "PDF";
-  if (normalized.includes("word") || normalized === "application/msword") return "DOC";
-  if (normalized.includes("spreadsheet") || normalized.includes("excel")) return "XLS";
-  if (normalized.includes("powerpoint") || normalized.includes("presentation")) return "PPT";
-  return "ARQ";
-}
-
-function DocumentMessage({
-  messageId,
-  body,
-  fileName,
-  mimeType,
-  mediaUrl,
-  hasMediaId,
-  side
-}: {
-  messageId: string;
-  body: string;
-  fileName?: string | null;
-  mimeType?: string | null;
-  mediaUrl?: string | null;
-  hasMediaId: boolean;
-  side: "left" | "right";
-}) {
-  const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const downloadUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
-  const displayName = resolveDocumentName({ fileName, body, mimeType });
-  const documentLabel = getDocumentLabel(mimeType);
-  const isPdf = mimeType?.toLowerCase() === "application/pdf" || displayName.toLowerCase().endsWith(".pdf");
-
-  return (
-    <div
-      className={clsx(
-        "w-full min-w-[240px] max-w-sm rounded-2xl border p-3",
-        side === "right"
-          ? "border-white/20 bg-white/10 text-white"
-          : "border-slate-200 bg-white text-slate-800 shadow-sm"
-      )}
-    >
-      <div className="flex items-start gap-3">
-        <span
-          className={clsx(
-            "grid h-10 w-10 shrink-0 place-items-center rounded-2xl",
-            side === "right" ? "bg-white/15 text-white" : "bg-rose-50 text-rose-600"
-          )}
-        >
-          <FileText className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span
-              className={clsx(
-                "rounded-md px-1.5 py-0.5 text-[10px] font-black",
-                side === "right" ? "bg-white/15 text-white" : "bg-slate-100 text-slate-600"
-              )}
-            >
-              {documentLabel}
-            </span>
-            <span className={clsx("text-xs font-semibold", side === "right" ? "text-white/75" : "text-slate-500")}>
-              Documento
-            </span>
-          </div>
-          {sourceUrl ? (
-            <a
-              className={clsx(
-                "mt-1 block truncate text-sm font-bold underline-offset-2 hover:underline",
-                side === "right" ? "text-white" : "text-slate-900"
-              )}
-              href={sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              title={displayName}
-            >
-              {displayName}
-            </a>
-          ) : (
-            <p className="mt-1 truncate text-sm font-bold" title={displayName}>
-              {displayName}
-            </p>
-          )}
-          <div className="mt-3 flex flex-wrap gap-2">
-            <a
-              className={clsx(
-                "inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition",
-                !sourceUrl && "pointer-events-none opacity-50",
-                side === "right"
-                  ? "bg-white text-brand hover:bg-blue-50"
-                  : "bg-brand text-white hover:bg-blue-700"
-              )}
-              href={sourceUrl || undefined}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              {isPdf ? "Visualizar" : "Abrir"}
-            </a>
-            <a
-              className={clsx(
-                "inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition",
-                !downloadUrl && "pointer-events-none opacity-50",
-                side === "right"
-                  ? "bg-white/15 text-white hover:bg-white/20"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              )}
-              href={downloadUrl || undefined}
-              download={displayName}
-            >
-              <Download className="h-3.5 w-3.5" />
-              Baixar
-            </a>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function resolveTemplateImageForDisplay({
-  mediaUrl,
-  templateName
-}: {
-  mediaUrl?: string | null;
-  templateName?: string | null;
-}) {
-  if (mediaUrl) return mediaUrl;
-  if (templateName === "inss_utilidade_01") return "/templates/inss_utilidade_01.jpg";
-  return null;
-}
-
-function TemplateMessage({
-  body,
-  mediaUrl,
-  templateName,
-  templateLanguage,
-  templateVariables,
-  side
-}: {
-  body: string;
-  mediaUrl?: string | null;
-  templateName?: string | null;
-  templateLanguage?: string | null;
-  templateVariables?: string | null;
-  side: "left" | "right";
-}) {
-  const [imageFailed, setImageFailed] = useState(false);
-  const imageUrl = resolveTemplateImageForDisplay({ mediaUrl, templateName });
-  const parsedVariables = parseTemplateVariablesForDisplay(templateVariables);
-  const cleanBody = imageUrl
-    ? body
-        .replace(/\[Imagem no cabecalho\]\s*/gi, "")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim()
-    : body;
-
-  return (
-    <div className="space-y-3">
-      <div
-        className={clsx(
-          "rounded-2xl px-3 py-2 text-xs",
-          side === "right"
-            ? "bg-white/15 text-white/90 ring-1 ring-white/20"
-            : "bg-blue-50 text-slate-600 ring-1 ring-blue-100"
-        )}
-      >
-        <p className={clsx("text-[13px] font-black", side === "right" ? "text-white" : "text-brand")}>
-          {templateName ? `Template: ${templateName}` : "Template WhatsApp"}
-        </p>
-        {(templateLanguage || parsedVariables.length > 0) && (
-          <div className="mt-1 space-y-0.5">
-            {templateLanguage && <p>Idioma: {templateLanguage}</p>}
-            {parsedVariables.length > 0 && (
-              <p className="break-words">
-                Variaveis: {parsedVariables.join(", ")}
-              </p>
-            )}
-          </div>
-        )}
-      </div>
-      {imageUrl && !imageFailed && (
-        <div className="overflow-hidden rounded-2xl border border-white/20 bg-slate-100">
-          <NextImage
-            src={imageUrl}
-            alt={`Imagem do template ${templateName ?? "WhatsApp"}`}
-            width={1024}
-            height={1024}
-            className="h-auto w-full object-cover"
-            unoptimized
-            onError={() => setImageFailed(true)}
-          />
-        </div>
-      )}
-      {imageUrl && imageFailed && (
-        <a
-          className={clsx(
-            "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
-            side === "right"
-              ? "bg-white/15 text-white hover:bg-white/20"
-              : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-          )}
-          href={imageUrl}
-          target="_blank"
-          rel="noreferrer"
-        >
-          Abrir imagem do template
-        </a>
-      )}
-      <div>{cleanBody}</div>
-    </div>
-  );
-}
-
-function parseTemplateVariablesForDisplay(value?: string | null) {
-  if (!value?.trim()) return [];
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    const variables = Array.isArray(parsed)
-      ? parsed
-      : parsed &&
-          typeof parsed === "object" &&
-          "variables" in parsed &&
-          Array.isArray((parsed as { variables?: unknown }).variables)
-        ? (parsed as { variables: unknown[] }).variables
-        : [];
-
-    return variables
-      .map((item) => String(item ?? "").trim())
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
-}
 
 function ComposerButton({
   title,

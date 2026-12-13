@@ -464,7 +464,10 @@ export async function sendMetaMediaMessage({
   mediaId,
   mediaType,
   caption,
-  fileName
+  fileName,
+  contextMessageId,
+  signal,
+  opaqueCallbackData
 }: {
   phoneNumberId: string;
   accessToken: string;
@@ -473,6 +476,9 @@ export async function sendMetaMediaMessage({
   mediaType: MetaMediaType;
   caption?: string;
   fileName?: string;
+  contextMessageId?: string | null;
+  signal?: AbortSignal;
+  opaqueCallbackData?: string;
 }) {
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const mediaPayload =
@@ -486,6 +492,7 @@ export async function sendMetaMediaMessage({
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
     {
       method: "POST",
+      ...(signal ? { signal } : {}),
       headers: {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json"
@@ -494,7 +501,9 @@ export async function sendMetaMediaMessage({
         messaging_product: "whatsapp",
         to,
         type: mediaType,
-        [mediaType]: mediaPayload
+        [mediaType]: mediaPayload,
+        ...(opaqueCallbackData ? { biz_opaque_callback_data: opaqueCallbackData } : {}),
+        ...(contextMessageId ? { context: { message_id: contextMessageId } } : {})
       })
     }
   );

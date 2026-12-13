@@ -531,6 +531,7 @@ export async function getApprovedTemplatesForChannel({
 }
 
 export async function sendConversationTemplate({
+  compactResponse = false,
   conversationId,
   companyId,
   userId,
@@ -544,6 +545,7 @@ export async function sendConversationTemplate({
   onProviderAccepted,
   beforeMessageGuard
 }: {
+  compactResponse?: boolean;
   conversationId: string;
   companyId: string;
   userId: string;
@@ -629,6 +631,7 @@ export async function sendConversationTemplate({
   const buttons = extractTemplateButtons(template);
 
   return saveOutboundMessage({
+    compactResponse,
     conversationId,
     userId,
     body: historyBody,

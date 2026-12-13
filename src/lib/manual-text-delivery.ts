@@ -11,13 +11,13 @@ import { resolveChannelAccessToken } from "./channel-secrets";
 import { readMetaMessageId, sendMetaTextMessage } from "./meta-whatsapp";
 import { InvalidMessageReplyError, resolveOutboundReplyContext, type OutboundReplyContext } from "./outbound-message-reply";
 import { createActivity } from "./activities";
-import { conversationInclude, mapConversation } from "./conversations";
+import { conversationResponseInclude, mapConversationResponse } from "./conversations";
 import { createOutboundOperationService } from "./outbound-operation.service";
 
 export const MANUAL_TEXT_TIMEOUT_MS = 15_000;
 export const validSendIntentId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-type Input = { session: SessionUser; channelId: string; conversationId?: string; to?: string;
+type Input = { compactResponse?: boolean; session: SessionUser; channelId: string; conversationId?: string; to?: string;
   body?: string; replyToMessageId?: string; intentId: unknown; reconcileOnly?: boolean; assignAgent?: boolean };
 type Snapshot = { reply: OutboundReplyContext | null; assignAgent: boolean };
 export class ManualTextDeliveryError extends Error {
@@ -124,10 +124,11 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
         }
         await tx.manualTextSendIntent.update({ where: { id: current.id }, data: { status: "COMPLETED", messageId: message.id, lastErrorCode: null } });
       }
-      return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationInclude });
+      return tx.conversation.findUniqueOrThrow({ where: { id: c.id }, include: conversationResponseInclude(input.compactResponse) });
     });
-    return { conversation: mapConversation(result), delivery: { intentId: row.intentId, state: "COMPLETED", canRetry: false },
-      meta: { accepted: true, providerMessageId: row.providerMessageId } };
+    return { conversation: mapConversationResponse(result), delivery: { intentId: row.intentId, state: "COMPLETED", canRetry: false },
+      meta: { accepted: true, providerMessageId: row.providerMessageId },
+      ...(input.compactResponse ? { message: { id: "manual-text:" + row.id, conversationId: row.conversationId! } } : {}) };
   }
   return { async send(input: Input) {
     if (!validSendIntentId(input.intentId)) deny("SEND_INTENT_REQUIRED", 400);

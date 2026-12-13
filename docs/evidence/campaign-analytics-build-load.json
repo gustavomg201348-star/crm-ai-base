@@ -1,0 +1,1678 @@
+{
+  "samples": [
+    {
+      "round": 0,
+      "variant": "baseline",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 13830.465,
+      "transactionMs": 13804.845200000002,
+      "totalMs": 13830.765200000002,
+      "bytes": 70550,
+      "heapDelta": -166752,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2236
+        },
+        {
+          "durationMs": 2112
+        },
+        {
+          "durationMs": 2296
+        },
+        {
+          "durationMs": 2502
+        },
+        {
+          "durationMs": 2143
+        },
+        {
+          "durationMs": 2359
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 8
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 0,
+      "variant": "baseline",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 13728.0347,
+      "transactionMs": 13727.7185,
+      "totalMs": 13728.3744,
+      "bytes": 70550,
+      "heapDelta": -577904,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2226
+        },
+        {
+          "durationMs": 2195
+        },
+        {
+          "durationMs": 2309
+        },
+        {
+          "durationMs": 2360
+        },
+        {
+          "durationMs": 2184
+        },
+        {
+          "durationMs": 2335
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 8
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 0,
+      "variant": "baseline",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 2177.2486,
+      "transactionMs": 2176.9764000000005,
+      "totalMs": 2181.1021,
+      "bytes": 70501,
+      "heapDelta": 2991248,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 459
+        },
+        {
+          "durationMs": 305
+        },
+        {
+          "durationMs": 322
+        },
+        {
+          "durationMs": 354
+        },
+        {
+          "durationMs": 333
+        },
+        {
+          "durationMs": 284
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 4
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 0,
+      "variant": "patch",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 492.84649999999965,
+      "transactionMs": 491.46199999999953,
+      "totalMs": 494.1226999999999,
+      "bytes": 70550,
+      "heapDelta": 1265424,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 423
+        },
+        {
+          "durationMs": 4
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 0,
+      "variant": "patch",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 448.87660000000324,
+      "transactionMs": 448.2955000000002,
+      "totalMs": 449.4250000000029,
+      "bytes": 70550,
+      "heapDelta": 1007552,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 343
+        },
+        {
+          "durationMs": 5
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 8
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 0,
+      "variant": "patch",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 123.85490000000209,
+      "transactionMs": 123.15749999999753,
+      "totalMs": 124.13240000000224,
+      "bytes": 70501,
+      "heapDelta": 213064,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 79
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "patch",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 374.8123999999989,
+      "transactionMs": 354.10310000000027,
+      "totalMs": 375.1284000000014,
+      "bytes": 70550,
+      "heapDelta": 505784,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 310
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "patch",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 370.3244999999988,
+      "transactionMs": 369.78869999999733,
+      "totalMs": 372.3938999999991,
+      "bytes": 70550,
+      "heapDelta": 553064,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 329
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "patch",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 295.0567999999985,
+      "transactionMs": 294.70780000000013,
+      "totalMs": 298.8054999999986,
+      "bytes": 70501,
+      "heapDelta": 268248,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 119
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "baseline",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 16068.085999999996,
+      "transactionMs": 16067.526299999998,
+      "totalMs": 16073.599199999997,
+      "bytes": 70550,
+      "heapDelta": 1396000,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3252
+        },
+        {
+          "durationMs": 2623
+        },
+        {
+          "durationMs": 2247
+        },
+        {
+          "durationMs": 2095
+        },
+        {
+          "durationMs": 2781
+        },
+        {
+          "durationMs": 3031
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "baseline",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 16026.400399999999,
+      "transactionMs": 16026.087799999998,
+      "totalMs": 16026.727299999999,
+      "bytes": 70550,
+      "heapDelta": 1169184,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3221
+        },
+        {
+          "durationMs": 2624
+        },
+        {
+          "durationMs": 2246
+        },
+        {
+          "durationMs": 2025
+        },
+        {
+          "durationMs": 2914
+        },
+        {
+          "durationMs": 2952
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 1,
+      "variant": "baseline",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 3069.9081000000006,
+      "transactionMs": 3069.6136000000006,
+      "totalMs": 3070.2656000000025,
+      "bytes": 70501,
+      "heapDelta": 1281632,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 425
+        },
+        {
+          "durationMs": 537
+        },
+        {
+          "durationMs": 592
+        },
+        {
+          "durationMs": 482
+        },
+        {
+          "durationMs": 523
+        },
+        {
+          "durationMs": 436
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "baseline",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 15559.909699999997,
+      "transactionMs": 15558.568099999997,
+      "totalMs": 15560.261599999998,
+      "bytes": 70550,
+      "heapDelta": 1047560,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2843
+        },
+        {
+          "durationMs": 3167
+        },
+        {
+          "durationMs": 2638
+        },
+        {
+          "durationMs": 2494
+        },
+        {
+          "durationMs": 2009
+        },
+        {
+          "durationMs": 2379
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 6
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "baseline",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 15626.9381,
+      "transactionMs": 15626.5959,
+      "totalMs": 15627.2863,
+      "bytes": 70550,
+      "heapDelta": 1385920,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2826
+        },
+        {
+          "durationMs": 3161
+        },
+        {
+          "durationMs": 2654
+        },
+        {
+          "durationMs": 2548
+        },
+        {
+          "durationMs": 2015
+        },
+        {
+          "durationMs": 2379
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 9
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "baseline",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 2520.691500000001,
+      "transactionMs": 2520.340900000003,
+      "totalMs": 2521.0468000000037,
+      "bytes": 70501,
+      "heapDelta": 887768,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 558
+        },
+        {
+          "durationMs": 389
+        },
+        {
+          "durationMs": 424
+        },
+        {
+          "durationMs": 333
+        },
+        {
+          "durationMs": 438
+        },
+        {
+          "durationMs": 335
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "patch",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 361.497199999998,
+      "transactionMs": 360.7016000000003,
+      "totalMs": 361.95910000000003,
+      "bytes": 70550,
+      "heapDelta": 842928,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 313
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 11
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "patch",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 376.543700000002,
+      "transactionMs": 375.97119999999995,
+      "totalMs": 376.841499999995,
+      "bytes": 70550,
+      "heapDelta": 734608,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 328
+        },
+        {
+          "durationMs": 4
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 11
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 2,
+      "variant": "patch",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 240.8847999999998,
+      "transactionMs": 239.6947,
+      "totalMs": 241.18119999999908,
+      "bytes": 70501,
+      "heapDelta": 207440,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 148
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "patch",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 309.1747000000032,
+      "transactionMs": 307.6039000000019,
+      "totalMs": 310.3522000000012,
+      "bytes": 70550,
+      "heapDelta": 580480,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 266
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 9
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "patch",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 308.9565999999977,
+      "transactionMs": 308.2644999999975,
+      "totalMs": 309.2343000000037,
+      "bytes": 70550,
+      "heapDelta": 693592,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 269
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "patch",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 110.21630000000005,
+      "transactionMs": 109.51980000000185,
+      "totalMs": 110.59239999999409,
+      "bytes": 70501,
+      "heapDelta": 301128,
+      "queryCount": 10,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 82
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 5
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "baseline",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 16347.3177,
+      "transactionMs": 16346.762900000009,
+      "totalMs": 16347.665899999993,
+      "bytes": 70550,
+      "heapDelta": -6022976,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2805
+        },
+        {
+          "durationMs": 2194
+        },
+        {
+          "durationMs": 3279
+        },
+        {
+          "durationMs": 2643
+        },
+        {
+          "durationMs": 2773
+        },
+        {
+          "durationMs": 2616
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 8
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "baseline",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 16030.047499999993,
+      "transactionMs": 16029.697700000004,
+      "totalMs": 16030.340900000003,
+      "bytes": 70550,
+      "heapDelta": -6175840,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2719
+        },
+        {
+          "durationMs": 2169
+        },
+        {
+          "durationMs": 3044
+        },
+        {
+          "durationMs": 2590
+        },
+        {
+          "durationMs": 2757
+        },
+        {
+          "durationMs": 2709
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 3,
+      "variant": "baseline",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 2504.2502999999997,
+      "transactionMs": 2503.994399999996,
+      "totalMs": 2504.5713000000032,
+      "bytes": 70501,
+      "heapDelta": -5951328,
+      "queryCount": 15,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 451
+        },
+        {
+          "durationMs": 457
+        },
+        {
+          "durationMs": 452
+        },
+        {
+          "durationMs": 348
+        },
+        {
+          "durationMs": 422
+        },
+        {
+          "durationMs": 335
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "baseline",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 15126.715500000006,
+      "transactionMs": 15126.235499999995,
+      "totalMs": 15126.972699999998,
+      "bytes": 70550,
+      "heapDelta": 1147120,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2672
+        },
+        {
+          "durationMs": 2476
+        },
+        {
+          "durationMs": 2243
+        },
+        {
+          "durationMs": 2256
+        },
+        {
+          "durationMs": 2728
+        },
+        {
+          "durationMs": 2707
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "baseline",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 15159.6679,
+      "transactionMs": 15159.445499999987,
+      "totalMs": 15159.983299999993,
+      "bytes": 70550,
+      "heapDelta": 1528288,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 2687
+        },
+        {
+          "durationMs": 2564
+        },
+        {
+          "durationMs": 2144
+        },
+        {
+          "durationMs": 2191
+        },
+        {
+          "durationMs": 2835
+        },
+        {
+          "durationMs": 2711
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 6
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "baseline",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 2475.1236999999965,
+      "transactionMs": 2474.926900000006,
+      "totalMs": 2477.5274999999965,
+      "bytes": 70501,
+      "heapDelta": 1065680,
+      "queryCount": 16,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 449
+        },
+        {
+          "durationMs": 364
+        },
+        {
+          "durationMs": 502
+        },
+        {
+          "durationMs": 376
+        },
+        {
+          "durationMs": 399
+        },
+        {
+          "durationMs": 359
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "patch",
+      "reader": 0,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 227.3746000000101,
+      "transactionMs": 226.97789999999804,
+      "totalMs": 228.19610000000102,
+      "bytes": 70550,
+      "heapDelta": 478432,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 202
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 6
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "patch",
+      "reader": 1,
+      "size": 3000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 234.9475999999995,
+      "transactionMs": 234.69270000001416,
+      "totalMs": 235.23630000000412,
+      "bytes": 70550,
+      "heapDelta": 501936,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 210
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 7
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    },
+    {
+      "round": 4,
+      "variant": "patch",
+      "reader": 2,
+      "size": 1000,
+      "buildActive": true,
+      "ok": true,
+      "queryElapsedMs": 119.01600000000326,
+      "transactionMs": 118.630799999999,
+      "totalMs": 119.43510000000242,
+      "bytes": 70501,
+      "heapDelta": 477616,
+      "queryCount": 11,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 82
+        },
+        {
+          "durationMs": 1
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 3
+        },
+        {
+          "durationMs": 0
+        }
+      ],
+      "buildActiveAtEnd": true
+    }
+  ],
+  "buildExit": 0,
+  "buildFailed": false,
+  "note": "Three independent clients, two tenants, same five rounds per variant, alternating order during a real local build. Concurrent heap deltas are process-wide, not per-request. buildActive is recorded for every batch; only active batches qualify as build contention."
+}

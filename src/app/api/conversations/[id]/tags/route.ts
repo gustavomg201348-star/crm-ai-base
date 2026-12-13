@@ -1,7 +1,8 @@
+import { conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { resolveConversationAccess } from "@/lib/conversation-access-control";
-import { conversationInclude, mapConversation } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { isSemMargemTagName, nextSemMargemReturnWindow, semMargemAutomaticTaskId } from "@/lib/sem-margem-return";
 
@@ -11,6 +12,9 @@ type RouteContext = {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
@@ -135,11 +139,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
       return tx.conversation.findFirstOrThrow({
         where: { id: conversation.id },
-        include: conversationInclude
+        include: conversationResponseInclude(compactResponse)
       });
     });
 
-    return NextResponse.json({ conversation: mapConversation(updated) });
+    return conversationMutationResponse({ conversation: mapConversationResponse(updated) }, compactResponse);
   } catch {
     return NextResponse.json(
       { error: "Nao foi possivel atualizar tags da conversa." },

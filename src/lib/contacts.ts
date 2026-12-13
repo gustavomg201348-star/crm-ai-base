@@ -309,6 +309,22 @@ export type ContactWithRelations = Prisma.ContactGetPayload<{
   include: typeof contactInclude;
 }>;
 
+export const contactMutationInclude = {
+  owner: { select: { name: true } }, origin: { select: { id: true, companyId: true, name: true } },
+  stage: { select: { id: true, companyId: true, name: true } }, tags: { select: { tag: { select: { id: true, name: true, color: true } } } }
+} satisfies Prisma.ContactInclude;
+
+export function mapContactMutation(contact: Prisma.ContactGetPayload<{ include: typeof contactMutationInclude }>) {
+  const origin = contact.origin?.companyId === contact.companyId ? contact.origin : null;
+  const stage = contact.stage?.companyId === contact.companyId ? contact.stage : null;
+  return { id: contact.id, name: contact.name, phone: contact.phone, email: contact.email, cpf: contact.cpf,
+    internalNote: contact.internalNote, temperature: contact.temperature as LeadTemperature, lastMessage: contact.lastMessage,
+    archivedAt: contact.archivedAt, createdAt: contact.createdAt, updatedAt: contact.updatedAt,
+    owner: contact.owner?.name ?? "Sem responsavel", origin: origin?.name ?? "Sem origem", stage: stage?.name ?? "Sem etapa",
+    ownerId: contact.ownerId, originId: origin?.id ?? null, stageId: stage?.id ?? null,
+    tags: contact.tags.map(item => ({ id: item.tag.id, name: item.tag.name, color: item.tag.color })) };
+}
+
 export function mapContact(contact: ContactWithRelations) {
   const origin = contact.origin?.companyId === contact.companyId ? contact.origin : null;
   const stage = contact.stage?.companyId === contact.companyId ? contact.stage : null;

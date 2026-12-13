@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { mapQuotedReply } from "@/lib/message-reply";
+import { mapConversationMessage } from "./conversation-message-projection";
 
 import type { ConversationStatus } from "./conversation-status-contract";
 export type { ConversationStatus } from "./conversation-status-contract";
@@ -35,6 +35,23 @@ export const conversationInclude = {
     orderBy: { createdAt: "asc" }
   }
 } satisfies Prisma.ConversationInclude;
+
+// Explicit opt-in metadata only; the legacy/default include remains unbounded.
+export const conversationMetadataInclude = {
+  contact: conversationInclude.contact, agent: conversationInclude.agent, tags: conversationInclude.tags
+} satisfies Prisma.ConversationInclude;
+
+/** Negotiated per operation; the default/legacy projection remains unchanged. */
+export function conversationResponseInclude(compactResponse = false) {
+  return compactResponse ? conversationMutationInclude : conversationInclude;
+}
+
+export function mapConversationResponse(conversation: ConversationListWithRelations & {
+  messages?: ConversationWithRelations["messages"];
+}) {
+  // Internal adapter only. The compact HTTP serializer omits these history fields explicitly.
+  return mapConversation({ ...conversation, messages: conversation.messages ?? [] });
+}
 
 export const conversationListSelect = {
   id: true,
@@ -106,6 +123,10 @@ export const conversationListSelect = {
   }
 } satisfies Prisma.ConversationSelect;
 
+export const conversationMutationInclude = {
+  contact: conversationListSelect.contact, agent: conversationListSelect.agent, tags: conversationListSelect.tags
+} satisfies Prisma.ConversationInclude;
+
 export type ConversationWithRelations = Prisma.ConversationGetPayload<{
   include: typeof conversationInclude;
 }>;
@@ -114,7 +135,7 @@ export type ConversationListWithRelations = Prisma.ConversationGetPayload<{
   select: typeof conversationListSelect;
 }>;
 
-export function mapConversation(conversation: ConversationWithRelations) {
+export function mapConversation(conversation: ConversationListWithRelations & { messages: ConversationWithRelations["messages"] }) {
   const lastMessage = conversation.messages.at(-1);
   const effectiveLastMessageAt =
     lastMessage &&
@@ -199,25 +220,7 @@ export function mapConversation(conversation: ConversationWithRelations) {
           senderType: lastMessage.senderType
         }
       : null,
-    messages: conversation.messages.map((message) => ({
-      id: message.id,
-      direction: message.direction,
-      body: message.body,
-      createdAt: message.createdAt,
-      type: message.type,
-      mediaUrl: message.mediaUrl,
-      mediaId: message.mediaId,
-      fileName: message.fileName,
-      mimeType: message.mimeType,
-      templateName: message.templateName,
-      templateLanguage: message.templateLanguage,
-      templateVariables: message.templateVariables,
-      status: message.status,
-      providerMessageId: message.providerMessageId,
-      replyTo: mapQuotedReply(message),
-      readAt: message.readAt,
-      senderType: message.senderType
-    }))
+    messages: conversation.messages.map(mapConversationMessage)
   };
 }
 

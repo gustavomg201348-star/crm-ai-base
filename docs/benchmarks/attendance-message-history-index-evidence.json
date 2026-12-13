@@ -1,0 +1,194 @@
+{
+  "rows": 50000,
+  "tiedTimestamp": true,
+  "query": "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id,\"createdAt\" FROM \"Message\" WHERE \"conversationId\"=$1 AND (\"createdAt\",id)<(CAST($2 AS timestamp),$3) ORDER BY \"createdAt\" DESC,id DESC LIMIT 51",
+  "conversationId": "cmxgdx5qy0004c1hu1vecwf1p",
+  "before": [
+    {
+      "QUERY PLAN": [
+        {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 1988.01,
+            "Total Cost": 1988.02,
+            "Plan Rows": 1,
+            "Plan Width": 28,
+            "Actual Startup Time": 168.284,
+            "Actual Total Time": 168.291,
+            "Actual Rows": 51,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 863,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Sort",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Startup Cost": 1988.01,
+                "Total Cost": 1988.02,
+                "Plan Rows": 1,
+                "Plan Width": 28,
+                "Actual Startup Time": 168.283,
+                "Actual Total Time": 168.285,
+                "Actual Rows": 51,
+                "Actual Loops": 1,
+                "Sort Key": [
+                  "\"createdAt\" DESC",
+                  "id DESC"
+                ],
+                "Sort Method": "top-N heapsort",
+                "Sort Space Used": 32,
+                "Sort Space Type": "Memory",
+                "Shared Hit Blocks": 863,
+                "Shared Read Blocks": 0,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0,
+                "Plans": [
+                  {
+                    "Node Type": "Seq Scan",
+                    "Parent Relationship": "Outer",
+                    "Parallel Aware": false,
+                    "Async Capable": false,
+                    "Relation Name": "Message",
+                    "Alias": "Message",
+                    "Startup Cost": 0,
+                    "Total Cost": 1988,
+                    "Plan Rows": 1,
+                    "Plan Width": 28,
+                    "Actual Startup Time": 0.018,
+                    "Actual Total Time": 153.485,
+                    "Actual Rows": 25000,
+                    "Actual Loops": 1,
+                    "Filter": "((\"conversationId\" = 'cmxgdx5qy0004c1hu1vecwf1p'::text) AND (ROW(\"createdAt\", id) < ROW(('2026-12-01T12:00:00.000'::cstring)::timestamp without time zone, 'history-plan-025000'::text)))",
+                    "Rows Removed by Filter": 25000,
+                    "Shared Hit Blocks": 863,
+                    "Shared Read Blocks": 0,
+                    "Shared Dirtied Blocks": 0,
+                    "Shared Written Blocks": 0,
+                    "Local Hit Blocks": 0,
+                    "Local Read Blocks": 0,
+                    "Local Dirtied Blocks": 0,
+                    "Local Written Blocks": 0,
+                    "Temp Read Blocks": 0,
+                    "Temp Written Blocks": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 124,
+            "Shared Read Blocks": 0,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 3.286,
+          "Triggers": [],
+          "Execution Time": 168.329
+        }
+      ]
+    }
+  ],
+  "after": [
+    {
+      "QUERY PLAN": [
+        {
+          "Plan": {
+            "Node Type": "Limit",
+            "Parallel Aware": false,
+            "Async Capable": false,
+            "Startup Cost": 0.42,
+            "Total Cost": 4.44,
+            "Plan Rows": 1,
+            "Plan Width": 28,
+            "Actual Startup Time": 0.341,
+            "Actual Total Time": 0.375,
+            "Actual Rows": 51,
+            "Actual Loops": 1,
+            "Shared Hit Blocks": 1,
+            "Shared Read Blocks": 4,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0,
+            "Plans": [
+              {
+                "Node Type": "Index Only Scan",
+                "Parent Relationship": "Outer",
+                "Parallel Aware": false,
+                "Async Capable": false,
+                "Scan Direction": "Backward",
+                "Index Name": "Message_history_experiment_idx",
+                "Relation Name": "Message",
+                "Alias": "Message",
+                "Startup Cost": 0.42,
+                "Total Cost": 4.44,
+                "Plan Rows": 1,
+                "Plan Width": 28,
+                "Actual Startup Time": 0.34,
+                "Actual Total Time": 0.371,
+                "Actual Rows": 51,
+                "Actual Loops": 1,
+                "Index Cond": "((\"conversationId\" = 'cmxgdx5qy0004c1hu1vecwf1p'::text) AND (ROW(\"createdAt\", id) < ROW(('2026-12-01T12:00:00.000'::cstring)::timestamp without time zone, 'history-plan-025000'::text)))",
+                "Rows Removed by Index Recheck": 0,
+                "Heap Fetches": 0,
+                "Shared Hit Blocks": 1,
+                "Shared Read Blocks": 4,
+                "Shared Dirtied Blocks": 0,
+                "Shared Written Blocks": 0,
+                "Local Hit Blocks": 0,
+                "Local Read Blocks": 0,
+                "Local Dirtied Blocks": 0,
+                "Local Written Blocks": 0,
+                "Temp Read Blocks": 0,
+                "Temp Written Blocks": 0
+              }
+            ]
+          },
+          "Planning": {
+            "Shared Hit Blocks": 31,
+            "Shared Read Blocks": 1,
+            "Shared Dirtied Blocks": 0,
+            "Shared Written Blocks": 0,
+            "Local Hit Blocks": 0,
+            "Local Read Blocks": 0,
+            "Local Dirtied Blocks": 0,
+            "Local Written Blocks": 0,
+            "Temp Read Blocks": 0,
+            "Temp Written Blocks": 0
+          },
+          "Planning Time": 0.96,
+          "Triggers": [],
+          "Execution Time": 0.411
+        }
+      ]
+    }
+  ]
+}

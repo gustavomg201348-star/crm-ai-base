@@ -29,6 +29,7 @@ export function isExpectedAutoDraftSkip(status: number, code: unknown) {
 }
 
 export type AiReplyRequestAction<T> =
+  | { type: "reset" }
   | { type: "invalidate"; conversationId: string }
   | { type: "begin"; conversationId: string; requestId: number }
   | { type: "success"; conversationId: string; requestId: number; analysis: T }
@@ -48,6 +49,7 @@ export function reduceAiReplyRequestState<T>(
   state: AiReplyRequestState<T>,
   action: AiReplyRequestAction<T>
 ): AiReplyRequestState<T> {
+  if (action.type === "reset") return createAiReplyRequestState<T>();
   if (action.type === "invalidate") {
     return { ...state, analysisByConversation: {
       ...state.analysisByConversation, [action.conversationId]: undefined

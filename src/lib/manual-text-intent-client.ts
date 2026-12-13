@@ -3,8 +3,9 @@ type IntentStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 /** Persists only an opaque ID, never text, recipient, reply content or credentials. */
 export class ManualTextIntentController {
   private flights = new Map<string, Promise<boolean>>();
-  constructor(private namespace: string, private storage: () => IntentStorage, private uuid = () => crypto.randomUUID()) {}
-  private key(conversationId: string) { return "qevora:manual-text:" + this.namespace + ":" + conversationId; }
+  constructor(private namespace: string, private storage: () => IntentStorage, private uuid = () => crypto.randomUUID(),
+    private prefix = "qevora:manual-text:") {}
+  private key(conversationId: string) { return this.prefix + this.namespace + ":" + conversationId; }
   peek(conversationId: string) { return this.storage().getItem(this.key(conversationId)); }
   run(conversationId: string, work: (intentId: string) => Promise<boolean>) {
     const existing = this.flights.get(conversationId);

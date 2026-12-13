@@ -1,3 +1,4 @@
+import * as mutationResponse from "./conversation-mutation-response";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -87,6 +88,7 @@ test("real private PostgreSQL pool cannot starve either legacy text route, even 
           };
           class InvalidMessageReplyError extends Error {}
           const mocks: Record<string, unknown> = {
+            "@/lib/conversation-mutation-response": mutationResponse,
             "@/lib/manual-text-delivery-response": { manualTextDeliveryErrorResponse: () => null },
             "@/lib/manual-text-delivery": { createManualTextDelivery: (_database: unknown, _transport: unknown,
               dispatchObserver: (input: Parameters<typeof observe>[1]) => void) => ({ send: async () => {
@@ -118,7 +120,7 @@ test("real private PostgreSQL pool cannot starve either legacy text route, even 
             "@/lib/conversation-lifecycle.service": {}, "@/lib/contacts": { normalizeContactPhone: (value: string) => value, getContactNormalizedPhone: (value: string) => value },
             "@/lib/conversation-message.service": { getConversationIntegration: async () => ({ conversation, channel }),
               saveOutboundMessage: async () => { await persist(); return mapConversation(conversation); } },
-            "@/lib/conversations": { conversationInclude, mapConversation },
+            "@/lib/conversations": { conversationResponseInclude: () => conversationInclude, mapConversationResponse: mapConversation, conversationInclude, mapConversation },
             "@/lib/http-error-response": { publicErrorResponse: ({ status }: { status: number }) => new Response("failure", { status }) },
             "@/lib/message-delivery": { saveFailedOutboundMessage: async () => {} },
             "@/lib/meta-whatsapp": { readMetaMessageId: () => "fake", sendMetaTextMessage: async () => {
@@ -136,7 +138,7 @@ test("real private PostgreSQL pool cannot starve either legacy text route, even 
           const loaded = { exports: {} as { POST: (request: object, context: unknown) => Promise<Response> } };
           new Function("require", "module", "exports", compiled)((name: string) => { assert(name in mocks, name); return mocks[name]; }, loaded, loaded.exports);
           const before = created.length;
-          const response = await loaded.exports.POST({ json: async () => ({ conversationId: conversation.id, to: conversation.contact.phone, body: "Synthetic private pool fixture" }) },
+          const response = await loaded.exports.POST({ headers: new Headers(), json: async () => ({ conversationId: conversation.id, to: conversation.contact.phone, body: "Synthetic private pool fixture" }) },
             { params: Promise.resolve({ id: category === "channels" ? channel.id : conversation.id }) });
           assert.equal(response.status, 200);
           assert.equal(sends, 1); assert.equal(created.length, before + 1);

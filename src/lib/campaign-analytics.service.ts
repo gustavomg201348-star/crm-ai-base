@@ -5,6 +5,7 @@ import {
   type CampaignAnalyticsFilters,
 } from "./campaign-analytics-policy";
 import { replyProvider, type ReplyProvider } from "./meta-reply-storage";
+import { recordAnalyticsDiagnostic } from "./campaign-analytics-telemetry";
 type Row = Record<string, string | number | bigint | Date | null>;
 const metricsSql = Prisma.sql`COUNT(*) AS selected,COUNT(DISTINCT f."contactId") AS recipients,
  COALESCE(SUM(f.sent),0) AS sent,COALESCE(SUM(f.delivered),0) AS delivered,COALESCE(SUM(f."officialRead"),0) AS read,
@@ -102,6 +103,7 @@ export async function campaignAnalytics(
   provider: ReplyProvider = replyProvider(),
 ) {
   const cte = analyticsCte(companyId, f, provider);
+  const started = Date.now();
   return db.$transaction(
     async (tx) => {
       if (provider === "postgresql") {
@@ -125,62 +127,65 @@ export async function campaignAnalytics(
         (f.channelId && !selectedChannel)
       )
         throw new AnalyticsScopeError();
-      const logQuery = Prisma.sql`${cte.sql} SELECT f.*, (SELECT e."optionTitle" FROM events e WHERE e."recipientId"=f.id AND e.kind='TEMPLATE_BUTTON' ORDER BY e."createdAt" DESC,e."inboundId" DESC LIMIT 1) AS "lastButton"
+      const logSelect = Prisma.sql`SELECT f.*
    FROM filtered f ORDER BY f."cohortAt" DESC,f.id DESC LIMIT ${mode === "export" ? 10001 : 51} OFFSET ${mode === "export" ? 0 : f.page * 50}`;
       if (mode === "export") {
-        const rows = await tx.$queryRaw<Row[]>(logQuery);
+        const rows = await tx.$queryRaw<Row[]>(Prisma.sql`${cte.sql} ${logSelect}`);
         if (rows.length > 10000) throw Error("EXPORT_LIMIT");
         return { rows: rows.map(logRow) };
       }
-      const [
-        total,
-        groups,
-        daily,
-        buttons,
-        logs,
-        interactions,
-        options,
-        channels,
-        templates,
-        unquoted,
-      ] = await Promise.all([
-        tx.$queryRaw<Row[]>(
-          Prisma.sql`${cte.sql} SELECT ${metricsSql} FROM filtered f`,
-        ),
-        tx.$queryRaw<Row[]>(
-          Prisma.sql`${cte.sql} SELECT f."campaignId",f."campaignName",f."templateName",f."channelId",f."channelName",MIN(f."cohortAt") AS "createdAt",${metricsSql} FROM filtered f GROUP BY f."campaignId",f."campaignName",f."templateName",f."channelId",f."channelName" ORDER BY MIN(f."cohortAt") DESC,f."campaignId" LIMIT 51 OFFSET ${f.groupPage * 50}`,
-        ),
-        tx.$queryRaw<Row[]>(
-          Prisma.sql`${cte.sql} SELECT ${cte.day} AS key,${metricsSql} FROM filtered f GROUP BY ${cte.day} ORDER BY key`,
-        ),
-        tx.$queryRaw<Row[]>(
-          Prisma.sql`${cte.sql} SELECT f."campaignId",f."campaignName",f."channelId",f."channelName",f."templateName",e."optionId",e."optionTitle",COUNT(*) AS events,COUNT(DISTINCT e."contactId") AS recipients FROM events e JOIN filtered f ON f.id=e."recipientId" WHERE e.kind='TEMPLATE_BUTTON' GROUP BY f."campaignId",f."campaignName",f."channelId",f."channelName",f."templateName",e."optionId",e."optionTitle" ORDER BY COUNT(*) DESC,f."campaignId",e."optionId",e."optionTitle" LIMIT 51 OFFSET ${f.groupPage * 50}`,
-        ),
-        tx.$queryRaw<Row[]>(logQuery),
-        tx.$queryRaw<Row[]>(
-          Prisma.sql`${cte.sql} SELECT e."inboundId" AS id,e.kind,e."optionTitle",e."createdAt",f."campaignId",f."campaignName",f."contactName",f."channelName",f."templateName" FROM events e JOIN filtered f ON f.id=e."recipientId" ORDER BY e."createdAt" DESC,e."inboundId" DESC LIMIT 20`,
-        ),
-        tx.campaign.findMany({
+      const selects = {
+        total: { sql: Prisma.sql`SELECT ${metricsSql} FROM filtered f`, order: Prisma.empty },
+        groups: { sql: Prisma.sql`SELECT f."campaignId",f."campaignName",f."templateName",f."channelId",f."channelName",MIN(f."cohortAt") AS "createdAt",${metricsSql} FROM filtered f GROUP BY f."campaignId",f."campaignName",f."templateName",f."channelId",f."channelName" ORDER BY MIN(f."cohortAt") DESC,f."campaignId" LIMIT 51 OFFSET ${f.groupPage * 50}`,
+          order: Prisma.sql`ORDER BY row."createdAt" DESC,row."campaignId"` },
+        daily: { sql: Prisma.sql`SELECT ${cte.day} AS key,${metricsSql} FROM filtered f GROUP BY ${cte.day} ORDER BY key`, order: Prisma.sql`ORDER BY row.key` },
+        buttons: { sql: Prisma.sql`SELECT f."campaignId",f."campaignName",f."channelId",f."channelName",f."templateName",f."optionId",f."optionTitle",COUNT(*) AS events,COUNT(DISTINCT f."contactId") AS recipients FROM filteredEvents f WHERE f.kind='TEMPLATE_BUTTON' GROUP BY f."campaignId",f."campaignName",f."channelId",f."channelName",f."templateName",f."optionId",f."optionTitle" ORDER BY COUNT(*) DESC,f."campaignId",f."optionId",f."optionTitle" LIMIT 51 OFFSET ${f.groupPage * 50}`,
+          order: Prisma.sql`ORDER BY row.events DESC,row."campaignId",row."optionId",row."optionTitle"` },
+        logs: { sql: logSelect, order: Prisma.sql`ORDER BY row."cohortAt" DESC,row.id DESC` },
+        interactions: { sql: Prisma.sql`SELECT f."inboundId" AS id,f.kind,f."optionTitle",f."createdAt",f."campaignId",f."campaignName",f."contactName",f."channelName",f."templateName" FROM filteredEvents f ORDER BY f."createdAt" DESC,f."inboundId" DESC LIMIT 20`,
+          order: Prisma.sql`ORDER BY row."createdAt" DESC,row.id DESC` },
+      };
+      type Dashboard = Record<keyof typeof selects, Row[]>;
+      let dashboard: Dashboard;
+      if (provider === "postgresql") {
+        // One connection executes interactive-transaction queries serially. Share the
+        // CTE graph once; aggregate only bounded projections, never hydrate the cohort.
+        const projections = Object.entries(selects).map(([key, query]) => Prisma.sql`
+          (SELECT COALESCE(jsonb_agg(to_jsonb(row) ${query.order}),'[]'::jsonb)
+           FROM (${query.sql}) row) AS ${Prisma.raw('"' + key + '"')}`);
+        const rows = await tx.$queryRaw<Dashboard[]>(Prisma.sql`${cte.sql} SELECT ${Prisma.join(projections)}`);
+        dashboard = rows[0];
+        if (!dashboard) throw Error("INVALID_ANALYTICS_RESULT");
+        // jsonb timestamps have no timezone suffix. Preserve the legacy Date field
+        // not explicitly normalized by logRow (including its UTC HTTP encoding).
+        for (const row of dashboard.logs)
+          if (row.failedAt !== null && row.failedAt !== undefined)
+            row.failedAt = new Date(analyticsTimestamp(row.failedAt)!);
+      } else {
+        dashboard = { total: [], groups: [], daily: [], buttons: [], logs: [], interactions: [] };
+        for (const key of Object.keys(selects) as Array<keyof Dashboard>)
+          dashboard[key] = await tx.$queryRaw<Row[]>(Prisma.sql`${cte.sql} ${selects[key].sql}`);
+      }
+      const { total, groups, daily, buttons, logs, interactions } = dashboard;
+      const options = await tx.campaign.findMany({
           where: { companyId, messageType: "TEMPLATE" },
           select: { id: true, name: true },
           orderBy: { createdAt: "desc" },
           take: 101,
-        }),
-        tx.channel.findMany({
+        });
+      const channels = await tx.channel.findMany({
           where: { companyId },
           select: { id: true, name: true },
           orderBy: { name: "asc" },
           take: 101,
-        }),
-        tx.campaign.groupBy({
+        });
+      const templates = await tx.campaign.groupBy({
           by: ["templateName"],
           where: { companyId, messageType: "TEMPLATE" },
           orderBy: { templateName: "asc" },
           take: 101,
-        }),
-        f.campaignId || f.templateName
-          ? Promise.resolve(null)
-          : tx.message.count({
+        });
+      const unquoted = f.campaignId || f.templateName ? null : await tx.message.count({
               where: {
                 direction: "inbound",
                 type: "text",
@@ -200,8 +205,7 @@ export async function campaignAnalytics(
                   ...(f.channelId ? { channelId: f.channelId } : {}),
                 },
               },
-            }),
-      ]);
+            });
       const dailyMap = new Map(
         daily.map((row) => [String(row.key), campaignMetrics(row)]),
       );
@@ -287,5 +291,10 @@ export async function campaignAnalytics(
       maxWait: 2000,
       timeout: 20000,
     },
-  );
+  ).then(result => {
+    recordAnalyticsDiagnostic({ mode, elapsedMs: Date.now() - started });return result;
+  }, error => {
+    recordAnalyticsDiagnostic({ mode, elapsedMs: Date.now() - started, error, scopeDenied: error instanceof AnalyticsScopeError });
+    throw error;
+  });
 }

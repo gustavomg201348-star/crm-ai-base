@@ -13,13 +13,17 @@ export function analyticsCte(
     : Prisma.sql`CASE WHEN json_valid(i."metaReplySnapshot") THEN i."metaReplySnapshot" ELSE '{}' END`;
   const j = (...path: string[]) =>
     pg
-      ? Prisma.sql`(${safe} #>> ${"{" + path.join(",") + "}"}::text[])`
+      ? Prisma.sql`(parsed.snapshot #>> ${"{" + path.join(",") + "}"}::text[])`
       : Prisma.sql`CAST(json_extract(${safe}, ${"$." + path.join(".")}) AS TEXT)`;
   const catalog = pg
     ? Prisma.sql`CASE WHEN pg_input_is_valid(sm."templateVariables",'jsonb') THEN sm."templateVariables"::jsonb ELSE '{}'::jsonb END`
     : Prisma.sql`CASE WHEN json_valid(sm."templateVariables") THEN sm."templateVariables" ELSE '{}' END`;
+  // OFFSET 0 prevents expression pull-up: validate/decode each matched JSON once,
+  // rather than expanding the same CASE/cast in every binding and proof predicate.
+  const decoded = pg ? Prisma.sql`CROSS JOIN LATERAL (SELECT ${safe} AS snapshot,${catalog} AS catalog OFFSET 0) parsed` : Prisma.empty;
+  const decodedCatalog = pg ? Prisma.sql`parsed.catalog` : catalog;
   const buttonProof = pg
-    ? Prisma.sql`(COALESCE(jsonb_typeof(${catalog}->'buttons'),'missing')<>'array' OR EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${catalog}->'buttons')='array' THEN ${catalog}->'buttons' ELSE '[]'::jsonb END) btn WHERE btn->>'type'='QUICK_REPLY' AND btn->>'text'=COALESCE(${j("metadata", "optionTitle")},${j("metadata", "optionId")})))`
+    ? Prisma.sql`(COALESCE(jsonb_typeof(${decodedCatalog}->'buttons'),'missing')<>'array' OR EXISTS(SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${decodedCatalog}->'buttons')='array' THEN ${decodedCatalog}->'buttons' ELSE '[]'::jsonb END) btn WHERE btn->>'type'='QUICK_REPLY' AND btn->>'text'=COALESCE(${j("metadata", "optionTitle")},${j("metadata", "optionId")})))`
     : Prisma.sql`(COALESCE(json_type(${catalog},'$.buttons'),'missing')<>'array' OR EXISTS(SELECT 1 FROM json_each(${catalog},'$.buttons') btn WHERE CASE WHEN btn.type='object' THEN json_extract(btn.value,'$.type') END='QUICK_REPLY' AND CASE WHEN btn.type='object' THEN json_extract(btn.value,'$.text') END=COALESCE(${j("metadata", "optionTitle")},${j("metadata", "optionId")})))`;
   const date = (value: Date) => (pg ? value : value.getTime());
   const search = pg
@@ -47,6 +51,14 @@ export function analyticsCte(
     IDENTIFIED: Prisma.sql`f."officialRead"=1 OR f."clickEvents">0 OR f."textEvents">0`,
     ADDITIONAL_READ: Prisma.sql`f."officialRead"=0 AND (f."clickEvents">0 OR f."textEvents">0)`,
   };
+  const baseKeys = ["id", "campaignId", "contactId", "conversationId", "providerMessageId", "status", "sentAt", "deliveredAt", "failedAt",
+    "cohortAt", "campaignName", "channelId", "channelName", "templateName", "contactName", "phone", "sourceMessageId", "readAt", "messageStatus"];
+  const columns = (alias: "e" | "f") => Prisma.join(baseKeys.map(key => Prisma.raw(alias + '."' + key + '"')));
+  // Equality of MIN/MAX is COUNT(DISTINCT)=1 without a candidates self-join.
+  // Recipient/kind and coalesced options are non-null. Digest aggregates ignore
+  // nulls; an all-null partition fails, as the original COUNT(DISTINCT)=0 did.
+  // A transient SQL anchor per recipient retains sends without events. Window
+  // rollups replace repeated low-cardinality CTE joins; only anchors form facts.
   return {
     day,
     sql: Prisma.sql`WITH base AS (
@@ -70,11 +82,12 @@ export function analyticsCte(
  ${f.templateName ? Prisma.sql`AND c."templateName"=${f.templateName}` : Prisma.empty}
  ${f.search ? search : Prisma.empty}
  ), candidates AS (
- SELECT b.id AS "recipientId",b."campaignId",b."contactId",b."channelId",i.id AS "inboundId",i."providerMessageId" AS "inboundProviderId",i."createdAt",
+ SELECT b.*,b.id AS "recipientId",i.id AS "inboundId",i."providerMessageId" AS "inboundProviderId",i."createdAt",
  ${j("metadata", "interactionType")} AS kind,${j("metadata", "optionId")} AS "optionId",${j("metadata", "optionTitle")} AS "optionTitle",${j("contentDigest")} AS digest,
  ROW_NUMBER() OVER(PARTITION BY b."channelId",i."providerMessageId" ORDER BY i.id) AS rn
  FROM base b JOIN "Message" sm ON sm.id=b."sourceMessageId" JOIN "Message" i ON i."conversationId"=b."conversationId" AND i."replyToProviderMessageId"=b."providerMessageId"
  JOIN "ConversationInboundEvent" e ON e."messageId"=i.id AND e."companyId"=${companyId} AND e."channelId"=b."channelId" AND e."contactId"=b."contactId" AND e."conversationId"=b."conversationId"
+ ${decoded}
  WHERE b."sourceMessageId" IS NOT NULL AND i.direction='inbound' AND i."senderType"='customer' AND i."providerMessageId" IS NOT NULL
  AND i."metaReplyConflictSnapshot" IS NULL AND i."metaReplySnapshot" IS NOT NULL
  AND e."provenanceKind"='META_WEBHOOK_HMAC_SHA256_VERIFIED' AND e."provenanceVersion"=1
@@ -84,15 +97,34 @@ export function analyticsCte(
  AND ((${j("metadata", "interactionType")}='TEMPLATE_BUTTON' AND i.type='button') OR (${j("metadata", "interactionType")}='TEXT' AND i.type='text'))
  AND (${j("metadata", "interactionType")}='TEXT' OR ${buttonProof})
  AND NOT EXISTS(SELECT 1 FROM "ChatbotReplyCorrelation" q WHERE q."inboundMessageId"=i.id AND q.status IN ('CONFLICT','AMBIGUOUS'))
- ), consistent AS (SELECT "channelId","inboundProviderId" FROM candidates GROUP BY "channelId","inboundProviderId" HAVING COUNT(DISTINCT "recipientId")=1 AND COUNT(DISTINCT kind)=1 AND COUNT(DISTINCT COALESCE("optionId",''))=1 AND COUNT(DISTINCT COALESCE("optionTitle",''))=1 AND COUNT(DISTINCT digest)=1),
- events AS (SELECT c.* FROM candidates c JOIN consistent k ON k."channelId"=c."channelId" AND k."inboundProviderId"=c."inboundProviderId" WHERE c.rn=1), activity AS (
- SELECT "recipientId",SUM(CASE WHEN kind='TEMPLATE_BUTTON' THEN 1 ELSE 0 END) AS "clickEvents",SUM(CASE WHEN kind='TEXT' THEN 1 ELSE 0 END) AS "textEvents",MAX("createdAt") AS "lastInteractionAt" FROM events GROUP BY "recipientId"
- ), facts AS (
- SELECT b.*,COALESCE(a."clickEvents",0) AS "clickEvents",COALESCE(a."textEvents",0) AS "textEvents",a."lastInteractionAt",
+ ), consistent AS (
+ SELECT c.*,
+ MIN("recipientId") OVER proof=MAX("recipientId") OVER proof AS "sameRecipient",
+ MIN(kind) OVER proof=MAX(kind) OVER proof AS "sameKind",
+ MIN(COALESCE("optionId",'')) OVER proof=MAX(COALESCE("optionId",'')) OVER proof AS "sameOption",
+ MIN(COALESCE("optionTitle",'')) OVER proof=MAX(COALESCE("optionTitle",'')) OVER proof AS "sameTitle",
+ MIN(digest) OVER proof=MAX(digest) OVER proof AS "sameDigest"
+ FROM candidates c WINDOW proof AS (PARTITION BY "channelId","inboundProviderId")
+ ), events AS (
+ SELECT c.* FROM consistent c WHERE c.rn=1 AND c."sameRecipient" AND c."sameKind" AND c."sameOption" AND c."sameTitle" AND c."sameDigest"
+ ), recipientRows AS (
+ SELECT b.*,NULL AS "inboundId",NULL AS kind,NULL AS "optionId",NULL AS "optionTitle",NULL AS "createdAt" FROM base b
+ UNION ALL
+ SELECT ${columns("e")},e."inboundId",e.kind,e."optionId",e."optionTitle",e."createdAt" FROM events e
+ ), enriched AS (
+ SELECT b.*,SUM(CASE WHEN kind='TEMPLATE_BUTTON' THEN 1 ELSE 0 END) OVER recipient AS "clickEvents",
+ SUM(CASE WHEN kind='TEXT' THEN 1 ELSE 0 END) OVER recipient AS "textEvents",MAX("createdAt") OVER recipient AS "lastInteractionAt",
+ FIRST_VALUE(CASE WHEN kind='TEMPLATE_BUTTON' THEN "optionTitle" ELSE NULL END) OVER latest AS "lastButton",
  CASE WHEN b."sentAt" IS NOT NULL OR b."sourceMessageId" IS NOT NULL OR b."deliveredAt" IS NOT NULL THEN 1 ELSE 0 END AS sent,
  CASE WHEN b."deliveredAt" IS NOT NULL OR b."readAt" IS NOT NULL OR b."messageStatus"='delivered' THEN 1 ELSE 0 END AS delivered,
  CASE WHEN b."readAt" IS NOT NULL THEN 1 ELSE 0 END AS "officialRead"
- FROM base b LEFT JOIN activity a ON a."recipientId"=b.id
+ FROM recipientRows b WINDOW recipient AS (PARTITION BY id),
+ latest AS (PARTITION BY id ORDER BY CASE WHEN kind='TEMPLATE_BUTTON' THEN 1 ELSE 0 END DESC,"createdAt" DESC,"inboundId" DESC)
+ ), facts AS (
+ SELECT ${columns("f")},f."clickEvents",f."textEvents",f."lastInteractionAt",f.sent,f.delivered,f."officialRead",f."lastButton"
+ FROM enriched f WHERE f."inboundId" IS NULL
+ ), filteredEvents AS (
+ SELECT f.* FROM enriched f WHERE f."inboundId" IS NOT NULL AND (${status[f.status]}) AND (${interaction[f.interaction]})
  ), filtered AS (SELECT f.* FROM facts f WHERE (${status[f.status]}) AND (${interaction[f.interaction]}))`,
   };
 }

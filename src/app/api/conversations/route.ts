@@ -1,3 +1,5 @@
+import { conversationResponseInclude, mapConversationResponse } from "@/lib/conversations";
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { createConversationListGetHandler } from "@/lib/conversation-list.service";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
@@ -28,6 +30,9 @@ export const GET = createConversationListGetHandler({ db: prisma, getSession: ge
 
 export async function POST(request: NextRequest) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
 
     if (!session) {
@@ -232,7 +237,7 @@ export async function POST(request: NextRequest) {
       status: body?.status ?? "OPEN",
       summary: body?.summary?.trim() || null,
       statuses: ["OPEN", "PENDING", "BOT", "SOLD"],
-      include: conversationInclude,
+      include: conversationResponseInclude(compactResponse),
       orderBy: [
         { lastMessageAt: { sort: "desc", nulls: "last" } },
         { createdAt: "desc" }
@@ -241,21 +246,18 @@ export async function POST(request: NextRequest) {
     })) as { conversation: ConversationWithInclude; created: boolean };
 
     if (!created) {
-      return NextResponse.json({ conversation: mapConversation(conversation) });
+      return conversationMutationResponse({ conversation: mapConversationResponse(conversation) }, compactResponse);
     }
 
-    await maybeAutoAssignConversation({
-      companyId: session.companyId,
-      conversationId: conversation.id
-    });
+    await maybeAutoAssignConversation({ companyId: session.companyId, conversationId: conversation.id }, compactResponse);
 
     const finalConversation = await prisma.conversation.findUnique({
       where: { id: conversation.id },
-      include: conversationInclude
+      include: conversationResponseInclude(compactResponse)
     });
 
-    return NextResponse.json(
-      { conversation: mapConversation(finalConversation ?? conversation) },
+    return conversationMutationResponse(
+      { conversation: mapConversationResponse(finalConversation ?? conversation) }, compactResponse,
       { status: 201 }
     );
   } catch (error) {

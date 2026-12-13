@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -15,6 +16,9 @@ import { normalizeContactPhone } from "@/lib/contacts";
 
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const session = await getSessionFromRequest(request);
     if (!session) return publicErrorResponse({ code: "UNAUTHENTICATED", status: 401 });
     const { id } = await context.params;
@@ -36,11 +40,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     if (limited) return limited;
     const result = await createManualTextDelivery({ db: prisma,
       provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }, undefined,
-      scope => observeTextOutboundAuthority(request, { ...scope, source: "CHANNEL_TEXT" })).send({
-      session, channelId: id, conversationId: body.conversationId, to: body.to, body: body.body,
+      scope => observeTextOutboundAuthority(request, { ...scope, source: "CHANNEL_TEXT" })).send({ compactResponse,
+        session, channelId: id, conversationId: body.conversationId, to: body.to, body: body.body,
       replyToMessageId: body.replyToMessageId, intentId: body.intentId, reconcileOnly: body.reconcileOnly === true, assignAgent: false
     });
-    return NextResponse.json({ ok: true, ...result }, { headers: { "Cache-Control": "no-store" } });
+    return conversationMutationResponse({ ok: true, ...result }, compactResponse);
   } catch (error) {
     const deliveryError = manualTextDeliveryErrorResponse(error);
     if (deliveryError) return deliveryError;

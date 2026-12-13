@@ -129,6 +129,7 @@ test("writer inventory: exactly the two production ingress adapters use atomic p
     "lib/chatbot-generic-session-store.ts",
     "lib/conversation-inbound-event.ts",
     "lib/conversation-message.service.ts",
+    "lib/manual-media-delivery.ts",
     "lib/manual-text-delivery.ts",
     "lib/message-delivery.ts"
   ]);

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { ConversationStatus } from "./conversations";
-import { conversationInclude } from "./conversations";
+import { conversationResponseInclude } from "./conversations";
 import { authorityStorage, type AuthorityDatabase } from "./conversation-authority-storage";
 import { conversationAuthorityTransactionCore } from "./conversation-authority.service";
 import { authorityScope, requireReference } from "./conversation-authority-contract";
@@ -13,7 +13,7 @@ export class ConversationStatusError extends Error {
 // The conversation lock is shared with inbound, human assignment and automatic AI dispatch.
 export function updateConversationStatus(database: AuthorityDatabase, input: {
   companyId: string; conversationId: string; actorUserId: string;
-  status?: ConversationStatus; summary?: string | null;
+  status?: ConversationStatus; summary?: string | null; compactResponse?: boolean;
 }) {
   input = { ...input };
   for (const value of [input.companyId, input.conversationId, input.actorUserId]) requireReference(value);
@@ -36,7 +36,7 @@ export function updateConversationStatus(database: AuthorityDatabase, input: {
       throw new ConversationStatusError(403, "Conversa atribuida a outro atendente.");
     }
     if (input.status === undefined && input.summary === undefined) return tx.conversation.findUniqueOrThrow({
-      where: { id: conversation.id }, include: conversationInclude });
+      where: { id: conversation.id }, include: conversationResponseInclude(input.compactResponse) });
     const closing = input.status === "RESOLVED";
     let pauseAutomation = closing;
     if (input.status !== undefined) {
@@ -79,6 +79,6 @@ export function updateConversationStatus(database: AuthorityDatabase, input: {
       ...(input.status !== undefined ? { status: input.status } : {}),
       ...(input.summary !== undefined ? { summary: input.summary?.trim() || null } : {}),
       ...(pauseAutomation || input.status !== undefined && conversation.status === "RESOLVED" ? { aiPaused: true } : {})
-    }, include: conversationInclude });
+    }, include: conversationResponseInclude(input.compactResponse) });
   });
 }

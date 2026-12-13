@@ -1,5 +1,5 @@
 export { setAttendantStatus, getAttendantStatus } from "./attendant-availability";
-import { conversationInclude, mapConversation } from "@/lib/conversations";
+import { conversationResponseInclude, mapConversation, mapConversationResponse } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
 import { randomUUID } from "node:crypto";
 import { authorityStorage, type AuthorityTx } from "./conversation-authority-storage";
@@ -220,6 +220,7 @@ async function createAssignmentHistory(
 }
 
 export async function assignConversationToUser({
+  compactResponse = false,
   companyId,
   conversationId,
   assignedToUserId,
@@ -227,6 +228,7 @@ export async function assignConversationToUser({
   mode = "MANUAL",
   force = false
 }: {
+  compactResponse?: boolean;
   companyId: string;
   conversationId: string;
   assignedToUserId: string;
@@ -253,10 +255,10 @@ export async function assignConversationToUser({
     const updated = await tx.conversation.update({
       where: { id: conversation.id },
       data: { agentId: assignedToUserId, updatedAt: new Date() },
-      include: conversationInclude
+      include: conversationResponseInclude(compactResponse)
     });
 
-    return mapConversation(updated);
+    return mapConversationResponse(updated);
   });
 
   await createAssignmentHistory({
@@ -272,10 +274,12 @@ export async function assignConversationToUser({
 }
 
 export async function unassignConversation({
+  compactResponse = false,
   companyId,
   conversationId,
   assignedByUserId
 }: {
+  compactResponse?: boolean;
   companyId: string;
   conversationId: string;
   assignedByUserId?: string | null;
@@ -295,10 +299,10 @@ export async function unassignConversation({
     const updated = await tx.conversation.update({
       where: { id: conversation.id },
       data: { agentId: null, updatedAt: new Date() },
-      include: conversationInclude
+      include: conversationResponseInclude(compactResponse)
     });
 
-    return mapConversation(updated);
+    return mapConversationResponse(updated);
   });
 
   await createAssignmentHistory({
@@ -321,7 +325,7 @@ export async function maybeAutoAssignConversation({
   companyId: string;
   conversationId: string;
   handoff?: { eventId: string; channelId: string; sessionId: string };
-}) {
+}, compactResponse = false) {
   if (!handoff && (await getLeadAssignmentSettings(companyId)).mode !== "ROUND_ROBIN") return null;
 
   const database = assignmentDatabase();
@@ -360,8 +364,8 @@ export async function maybeAutoAssignConversation({
       data: { agentId: next.id, updatedAt: new Date() }
     });
     if (changed.count !== 1) throw conflict; // Roll back authority too if another owner won.
-    return mapConversation(await tx.conversation.findFirstOrThrow({
-      where: { id: existing.id, contact: { companyId } }, include: conversationInclude
+    return mapConversationResponse(await tx.conversation.findFirstOrThrow({
+      where: { id: existing.id, contact: { companyId } }, include: conversationResponseInclude(compactResponse)
     }));
   };
   let assigned: ReturnType<typeof mapConversation> | null;

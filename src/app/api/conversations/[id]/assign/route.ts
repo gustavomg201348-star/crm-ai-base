@@ -1,3 +1,4 @@
+import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { assignConversationToUser } from "@/lib/lead-assignment";
 import { prisma } from "@/lib/db";
@@ -11,6 +12,9 @@ type RouteContext = {
 
 export async function PATCH(request: NextRequest, context: RouteContext) {
   try {
+    const invalidVersion = invalidMutationVersion(request);
+    if (invalidVersion) return invalidVersion;
+    const compactResponse = compactMutation(request);
     const { session, response } = await getSessionOrUnauthorized(request);
     if (!session) return response;
 
@@ -40,6 +44,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
 
     const conversation = await assignConversationToUser({
+      compactResponse,
       companyId: session.companyId,
       conversationId: (await context.params).id,
       assignedToUserId,
@@ -48,7 +53,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       force: isAdmin(session)
     });
 
-    return NextResponse.json({ conversation });
+    return conversationMutationResponse({ conversation }, compactResponse);
   } catch (error) {
     safeLogError("http-api", error, {
       operation: "conversation-assign",

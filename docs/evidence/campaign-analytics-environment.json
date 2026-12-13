@@ -1,0 +1,51 @@
+{
+  "benchmarkAndTestNode": "v20.20.2",
+  "evidenceWriterNode": "v24.14.1",
+  "os": "win32",
+  "architecture": "x64",
+  "cpuModel": "Intel(R) Core(TM) i5-4570 CPU @ 3.20GHz",
+  "logicalCpus": 4,
+  "hostMemoryBytes": 17097752576,
+  "postgresql": "17.10",
+  "postgresqlTimeZone": "UTC",
+  "applicationTimeZone": "America/Sao_Paulo",
+  "base": "25064aeb2057dd114c07604ebc20d6a76f618614",
+  "data": "Synthetic only; owned loopback PostgreSQL 55432. No production or provider access.",
+  "limits": {
+    "statementTimeoutMs": 10000,
+    "transactionTimeoutMs": 20000,
+    "maxWaitMs": 2000
+  },
+  "serializationProbe": {
+    "metrics": {
+      "ok": true,
+      "queryElapsedMs": 193.67100000000028,
+      "totalMs": 193.71000000000004,
+      "bytes": 79,
+      "heapDelta": 119448,
+      "queryCount": 5,
+      "queries": [
+        {
+          "durationMs": 0
+        },
+        {
+          "durationMs": 65
+        },
+        {
+          "durationMs": 61
+        },
+        {
+          "durationMs": 62
+        },
+        {
+          "durationMs": 0
+        }
+      ]
+    },
+    "backendPids": [
+      4556,
+      4556,
+      4556
+    ]
+  }
+}

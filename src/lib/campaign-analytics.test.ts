@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { Prisma } from "@prisma/client";
+import { recordAnalyticsDiagnostic } from "./campaign-analytics-telemetry";
 import { analyticsFilters, analyticsRatio } from "./campaign-analytics-policy";
 import { analyticsCte } from "./campaign-analytics-query";
 import {
@@ -128,4 +130,35 @@ test("timestamps preserve PostgreSQL Dates and SQLite numeric/text aggregate dat
   ])
     assert.equal(analyticsTimestamp(value), date.toISOString());
   assert.equal(analyticsTimestamp(null), null);
+});
+
+test("analytics diagnostics distinguish typed failures without any free-form or sensitive fields", async () => {
+  const emitted: unknown[] = [], logger = (event: unknown) => { emitted.push(event); };
+  const secret = "SYNTHETIC_PRIVATE_ERROR_CONTENT";
+  for (const [code, sqlState, outcome] of [["P2010", "57014", "QUERY_CANCELED"], ["P2010", "55P03", "LOCK_UNAVAILABLE"],
+    ["P2010", "40P01", "TRANSACTION_CONFLICT"], ["P2028", "", "TRANSACTION_API_ERROR"], ["P1001", "", "CONNECTION_ERROR"]]) {
+    recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 123,
+      error: new Prisma.PrismaClientKnownRequestError(secret, { code, clientVersion: "synthetic", meta: { code: sqlState, query: secret, message: secret } }) }, logger);
+    assert.equal((emitted.at(-1) as { outcome: string }).outcome, outcome);
+  }
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 10000,
+    error: new Prisma.PrismaClientKnownRequestError(secret, { code: "P2010", clientVersion: "synthetic", meta: {
+      code: "57014", message: "ERROR: canceling statement due to statement timeout", query: secret } }) }, logger);
+  assert.equal((emitted.at(-1) as { outcome: string }).outcome, "STATEMENT_TIMEOUT");
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 21000,
+    error: new Prisma.PrismaClientKnownRequestError(secret, { code: "P2028", clientVersion: "synthetic", meta: {
+      error: "The timeout for this transaction was 20000 ms, however 21000 ms passed since the start of the transaction." } }) }, logger);
+  assert.equal((emitted.at(-1) as { outcome: string }).outcome, "TRANSACTION_TIMEOUT");
+  recordAnalyticsDiagnostic({ mode: "export", elapsedMs: 1, error: Error("EXPORT_LIMIT") }, logger);
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 1, error: Error(secret), scopeDenied: true }, logger);
+  recordAnalyticsDiagnostic({ mode: secret, elapsedMs: 1, error: Error(secret) }, logger);
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 6000 }, logger);
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 1, error: undefined }, logger);
+  assert.equal(emitted.length, 12);assert.equal((emitted.at(-1) as { outcome: string }).outcome, "INTERNAL");
+  assert(!JSON.stringify(emitted).includes(secret));
+  for (const event of emitted) assert(Object.keys(event as object).every(k => ["event", "mode", "outcome", "elapsedMs", "prismaCode", "sqlState"].includes(k)));
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 10 }, () => { throw Error("FAST_SUCCESS_MUST_NOT_EMIT"); });
+  assert.doesNotThrow(() => recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 6000 }, () => { throw Error(secret); }));
+  recordAnalyticsDiagnostic({ mode: "dashboard", elapsedMs: 6000 }, () => Promise.reject(Error(secret)));
+  await new Promise<void>(resolve => setImmediate(resolve));
 });
