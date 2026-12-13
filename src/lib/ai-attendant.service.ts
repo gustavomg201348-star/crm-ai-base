@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { analyzeConversation } from "@/lib/ai-analysis";
 import {
   AI_RESPONSE_CONTEXT_LIMITS,
@@ -595,6 +596,7 @@ export async function maybeSendAutomaticAiReply({
   conversationId: string;
   companyId: string;
 }) {
+  if (isMaintenanceMode()) return null;
   const gate = (reason: string, details: Record<string, unknown> = {}) => {
     safeLogInfo("ai-auto-reply", "gate", {
       event: "ai_auto_reply_gate",

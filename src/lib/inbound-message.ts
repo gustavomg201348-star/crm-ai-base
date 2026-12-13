@@ -1,3 +1,4 @@
+import { isMaintenanceMode, MaintenanceModeError } from "../../scripts/maintenance-mode.mjs";
 import { Prisma, type Conversation } from "@prisma/client";
 import {
   LEGACY_WHATSAPP_CHANNEL
@@ -32,7 +33,6 @@ import { buildInboundReplyFields } from "@/lib/message-reply";
 import { persistInboundMessage, preserveReplyReplay, ReplyEvidencePersistenceError, validateAuthenticatedInboundReplay } from "./meta-reply-ingestion";
 import type { MetaReplyMetadata } from "./meta-reply-metadata";
 import { replyContentDigest } from "./meta-reply-snapshot";
-
 type InboundContact = ConversationWithRelations["contact"];
 
 async function readInboundContact(contactId: string): Promise<InboundContact | null> {
@@ -71,6 +71,8 @@ export async function processInboundMessage({
   replyMetadata?: MetaReplyMetadata;
   provenance?: unknown;
 }) {
+  const maintenance = isMaintenanceMode();
+  if (maintenance && provenance === undefined) throw new MaintenanceModeError();
   const authenticatedInput = provenance === undefined ? undefined : {
     companyId, channelId: channelId as string, name, phone, body, type, mediaId, fileName, mimeType,
     providerMessageId: providerMessageId as string, contextProviderMessageId, replyMetadata: replyMetadata as MetaReplyMetadata,
@@ -213,7 +215,7 @@ export async function processInboundMessage({
           originId: origin?.id ?? null,
           stageId: stage?.id ?? null,
           temperature: "WARM",
-          lastMessage: messageBody
+          lastMessage: maintenance ? null : messageBody
         },
         select: { id: true }
       });
@@ -247,7 +249,7 @@ export async function processInboundMessage({
     }
   }
 
-  if (!contactCreated) {
+  if (!contactCreated && !maintenance) {
     const nameUpdate =
       phoneIdentityMatchType === "alternate"
         ? null
@@ -300,7 +302,7 @@ export async function processInboundMessage({
       ? referencedMessage.conversation
       : null;
 
-  if (!conversation && authenticatedInput && channelId && !contextProviderMessageId) {
+  if (!maintenance && !conversation && authenticatedInput && channelId && !contextProviderMessageId) {
     const sessions = await prisma.chatbotSession.findMany({ where: { companyId, channelId, contactId: contact.id,
       status: "ACTIVE", runtimeActorId: { not: null }, conversation: { status: { in: ["OPEN", "PENDING", "BOT"] } } },
       select: { conversation: true }, take: 2 });
@@ -367,6 +369,7 @@ export async function processInboundMessage({
   }
 
   let chatbotHandled = false;
+  const inboundContact = contact;
   try {
     const persisted = await persistInboundMessage(prisma, {
         conversationId: conversation.id,
@@ -380,7 +383,40 @@ export async function processInboundMessage({
         providerMessageId: providerMessageId ?? null,
         ...replyFields
     }, replyMetadata && channelId ? { companyId, channelId, contactId: contact.id, senderPhone: phone, contextProviderMessageId, metadata: replyMetadata } : undefined, companyId, provenance,
-    authenticatedInput ? (await import("./chatbot-clt-runtime")).ingestVerifiedChatbots : undefined);
+    maintenance ? async (tx, message) => {
+      // Commit the operational projection and notification with the evidence. A retry after
+      // a failed projection must not see a committed message and skip these writes.
+      const scope = { id: message.conversationId, contact: { companyId } };
+      const projection = await tx.conversation.updateMany({
+        where: { ...scope, OR: [{ lastMessageAt: null }, { lastMessageAt: { lte: message.createdAt } }] },
+        data: { lastMessageAt: message.createdAt, lastMessagePreview: message.body },
+      });
+      await tx.conversation.updateMany({
+        where: { ...scope, OR: [{ lastInboundMessageAt: null }, { lastInboundMessageAt: { lte: message.createdAt } }] },
+        data: { lastInboundMessageAt: message.createdAt },
+      });
+      await tx.conversation.updateMany({
+        where: { ...scope, status: { in: ["OPEN", "PENDING", "BOT", "SOLD"] } },
+        data: { status: "PENDING" },
+      });
+      await tx.contact.updateMany({
+        where: { id: inboundContact.id, companyId },
+        data: { archivedAt: null, ...(projection.count ? { lastMessage: message.body } : {}) },
+      });
+      const current = await tx.conversation.findFirstOrThrow({
+        where: scope, select: { id: true, agentId: true, channelId: true, channel: true },
+      });
+      const channel = current.channelId ? await tx.channel.findFirst({
+        where: { id: current.channelId, companyId }, select: { displayPhone: true, name: true },
+      }) : null;
+      await createInboundMessageNotification({
+        companyId, userId: current.agentId, conversationId: current.id, contactId: inboundContact.id,
+        channelId: current.channelId, customerName: formatContactDisplayName(inboundContact.name),
+        phone: inboundContact.phone, message: message.body,
+        channelLabel: channel?.displayPhone ?? channel?.name ?? current.channel,
+      }, tx);
+      return false;
+    } : authenticatedInput ? (await import("./chatbot-clt-runtime")).ingestVerifiedChatbots : undefined);
     chatbotHandled = persisted.chatbotHandled;
   } catch (error) {
     if (providerMessageId && isProviderMessageIdUniqueViolation(error)) {
@@ -411,6 +447,12 @@ export async function processInboundMessage({
       throw new ReplyEvidencePersistenceError();
     }
     throw error;
+  }
+
+  if (maintenance) {
+    return mapConversation(await prisma.conversation.findFirstOrThrow({
+      where: { id: conversation.id, contact: { companyId } }, include: conversationInclude,
+    }));
   }
 
   if (authenticatedInput && !chatbotHandled && !conversation.agentId) {

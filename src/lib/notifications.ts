@@ -52,10 +52,10 @@ export async function createInboundMessageNotification({
   phone: string;
   message: string;
   channelLabel?: string | null;
-}) {
+}, db: Pick<Prisma.TransactionClient, "notification"> = prisma) {
   const messagePreview = previewMessage(message);
 
-  return prisma.notification.create({
+  return db.notification.create({
     data: {
       companyId,
       userId: userId ?? null,

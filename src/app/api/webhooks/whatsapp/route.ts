@@ -12,6 +12,7 @@ import { publicErrorResponse } from "@/lib/http-error-response";
 import { updateMessageDeliveryStatus } from "@/lib/message-delivery";
 import { safeLogError, safeLogInfo } from "@/lib/safe-logger";
 import { applyWebhookDeliveryUpdates } from "@/lib/webhook-delivery-scope";
+import { isMaintenanceMode } from "../../../../../scripts/maintenance-mode.mjs";
 import {
   resolveWebhookAcceptedVerifyTokens,
   resolveVerifiedMetaWebhookChannel
@@ -31,6 +32,7 @@ type MetaWebhookPayload = {
           type?: string;
           text?: { body?: string };
         }>;
+        statuses?: unknown[];
       };
     }>;
   }>;
@@ -97,6 +99,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const maintenance = isMaintenanceMode();
   try {
     // Fatal decoding prevents different invalid byte sequences from becoming the same
     // replacement-character string before HMAC. Preserve BOM rather than stripping bytes.
@@ -128,6 +131,30 @@ export async function POST(request: NextRequest) {
     logWebhookAudit("received", summarizeMetaWebhookPayload(body));
 
     const metaMessages = parseMetaWebhookMessages(body);
+    const statuses = maintenance ? parseMetaWebhookStatuses(body) : [];
+    const verifiedChannels = new Map<string, { id: string; companyId: string }>();
+    if (maintenance) {
+      const changes = (body as MetaWebhookPayload | null)?.entry?.flatMap(entry => entry.changes ?? []) ?? [];
+      const complete = changes.length > 0
+        && changes.every(change => change.value?.messages?.length || change.value?.statuses?.length)
+        && changes.reduce((total, change) => total + (change.value?.statuses?.length ?? 0), 0) === statuses.length
+        && statuses.every(status => ["sent", "delivered", "read", "failed"].includes(status.status));
+      if (!complete) {
+        logWebhookAudit("maintenance-unsupported-envelope", {});
+        return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
+      }
+      for (const { phoneNumberId } of statuses) {
+        if (verifiedChannels.has(phoneNumberId)) continue;
+        const verified = await resolveVerifiedMetaWebhookChannel({
+          db: prisma, phoneNumberId, rawBody, signature: request.headers.get("x-hub-signature-256"),
+        });
+        if (!verified.ok) {
+          logWebhookAudit("status-discarded", { reason: verified.reason });
+          return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
+        }
+        verifiedChannels.set(phoneNumberId, verified.channel);
+      }
+    }
     const hasMessageItems = Boolean((body as MetaWebhookPayload | null)?.entry?.some(entry =>
       entry.changes?.some(change => (change.value?.messages?.length ?? 0) > 0)));
     if (metaMessages.length || hasMessageItems) {
@@ -171,10 +198,12 @@ export async function POST(request: NextRequest) {
       }
 
       if (evidenceRetryRequired) return publicErrorResponse({ code: "INTERNAL_ERROR", status: 503 });
-      return NextResponse.json({ ok: true, mode: "meta", results });
+      if (!maintenance || !statuses.length) {
+        return NextResponse.json(maintenance ? { ok: true, mode: "maintenance" } : { ok: true, mode: "meta", results });
+      }
     }
 
-    const metaStatuses = parseMetaWebhookStatuses(body);
+    const metaStatuses = maintenance ? statuses : parseMetaWebhookStatuses(body);
     if (metaStatuses.length) {
       const results = [];
 
@@ -187,7 +216,8 @@ export async function POST(request: NextRequest) {
           hasErrorMessage: Boolean(status.errorMessage)
         });
 
-        const verified = await resolveVerifiedMetaWebhookChannel({
+        const preverified = verifiedChannels.get(status.phoneNumberId);
+        const verified = preverified ? { ok: true as const, channel: preverified } : await resolveVerifiedMetaWebhookChannel({
           db: prisma,
           phoneNumberId: status.phoneNumberId,
           rawBody,
@@ -204,9 +234,10 @@ export async function POST(request: NextRequest) {
           return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
         }
         const channel = verified.channel;
+        let receiptPersisted = false;
 
         if (status.opaqueCallbackData?.startsWith("qevora-media-v1:")) {
-          await (await import("@/lib/manual-media-delivery")).createManualMediaDelivery({ db: prisma,
+          receiptPersisted = await (await import("@/lib/manual-media-delivery")).createManualMediaDelivery({ db: prisma,
             provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }).reconcileVerifiedStatus({
             rawBody, signature: request.headers.get("x-hub-signature-256"), phoneNumberId: status.phoneNumberId,
             providerMessageId: status.messageId, opaque: status.opaqueCallbackData, status: status.status
@@ -214,9 +245,14 @@ export async function POST(request: NextRequest) {
         }
 
         if (status.opaqueCallbackData?.startsWith("qevora-chatbot-07c:")) {
-          await (await import("@/lib/chatbot-clt-runtime")).commercialChatbotRuntime.reconcileVerifiedStatus({ rawBody,
+          receiptPersisted = (await (await import("@/lib/chatbot-clt-runtime")).commercialChatbotRuntime.reconcileVerifiedStatus({ rawBody,
             signature: request.headers.get("x-hub-signature-256"), phoneNumberId: status.phoneNumberId,
-            providerMessageId: status.messageId, opaque: status.opaqueCallbackData, status: status.status });
+            providerMessageId: status.messageId, opaque: status.opaqueCallbackData, status: status.status })) === true;
+        }
+        if (maintenance && !receiptPersisted && (status.opaqueCallbackData?.startsWith("qevora-media-v1:") ||
+            status.opaqueCallbackData?.startsWith("qevora-chatbot-07c:"))) {
+          logWebhookAudit("maintenance-receipt-retry-required", {});
+          return publicErrorResponse({ code: "INTERNAL_ERROR", status: 503 });
         }
 
         const errorMessage = status.errorMessage
@@ -232,7 +268,7 @@ export async function POST(request: NextRequest) {
             status: status.status,
             errorCode: status.errorCode,
             errorMessage
-          }),
+          }, prisma, maintenance),
           updateMessage: () => updateMessageDeliveryStatus({
             companyId: channel.companyId,
             channelId: channel.id,
@@ -240,13 +276,17 @@ export async function POST(request: NextRequest) {
             status: status.status,
             errorCode: status.errorCode,
             errorMessage
-          }),
+          }, prisma, maintenance),
           touchChannel: () => prisma.channel.update({
             where: { id: channel.id },
             data: { lastWebhookReceivedAt: new Date() }
           })
         });
 
+        if (maintenance && !receiptPersisted && !updated) {
+          logWebhookAudit("maintenance-receipt-retry-required", {});
+          return publicErrorResponse({ code: "INTERNAL_ERROR", status: 503 });
+        }
         results.push({
           phoneNumberId: status.phoneNumberId,
           messageId: status.messageId,
@@ -255,7 +295,7 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      return NextResponse.json({ ok: true, mode: "meta-status", results });
+      return NextResponse.json(maintenance ? { ok: true, mode: "maintenance" } : { ok: true, mode: "meta-status", results });
     }
 
     if (body && "entry" in body) {
@@ -308,6 +348,6 @@ export async function POST(request: NextRequest) {
     safeLogError("whatsapp-webhook-audit", error, {
       operation: "webhook-post"
     });
-    return publicErrorResponse({ code: "INTERNAL_ERROR", status: 500 });
+    return publicErrorResponse({ code: "INTERNAL_ERROR", status: maintenance ? 503 : 500 });
   }
 }
