@@ -4,6 +4,8 @@ import { AttendanceMutationClient, applyMutationMetadata, isMutationSnapshot, is
 
 import {
   FormEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   KeyboardEvent as ReactKeyboardEvent,
   useCallback,
   useEffect,
@@ -24,6 +26,8 @@ import { formatRelativeDate } from "@/lib/format-relative-date";
 import { useAttendanceReconciliation } from "@/components/attendance/useAttendanceReconciliation";
 import { useAttendanceAttachments } from "@/components/attendance/useAttendanceAttachments";
 import { ManualTextIntentController } from "@/lib/manual-text-intent-client";
+import { getAttendanceImageError, getTransferredFiles } from "@/components/attendance/attendance-image-input";
+import { maxMediaSize, normalizeMimeType } from "@/lib/whatsapp-media-policy";
 import { createManualMediaIntentController } from "@/lib/manual-media-intent-client";
 import type { MediaDeliveryState } from "@/lib/manual-media-delivery";
 import { AttendanceInteractionScope, confirmsTextIntent, hasRecordedTextIntent, readScopedAttendanceResponse } from "@/lib/attendance-interaction-scope";
@@ -3760,10 +3764,19 @@ export default function Home() {
       return false;
     }
   }
-  async function handleSendMedia(conversationId: string, file: File, caption?: string, recordedAudio = false, replyToMessageId?: string) {
+  async function handleSendMedia(
+    conversationId: string,
+    file: File,
+    caption: string | undefined,
+    recordedAudio: boolean,
+    replyToMessageId: string | undefined,
+    onIntentReady: (intentId: string) => void
+  ) {
     const signal = attendanceScope.conversationSignal(conversationId);
     if (signal.aborted) return false;
     return mediaIntents.runFile(conversationId, file, { caption: caption?.trim(), recordedAudio, replyToMessageId }, async intentId => {
+      if (signal.aborted) return false;
+      onIntentReady(intentId);
       const retryUpload = mediaDeliveryNotice?.intentId === intentId && mediaDeliveryNotice.delivery?.canRetryUpload;
       const form = new FormData();form.set("file", file);form.set("intentId", intentId);
       if (caption?.trim()) form.set("caption", caption.trim());
@@ -6848,7 +6861,14 @@ function Atendimento({
     body: string,
     replyToMessageId?: string
   ) => Promise<boolean>;
-  onSendMedia: (conversationId: string, file: File, caption?: string, recordedAudio?: boolean, replyToMessageId?: string) => Promise<boolean>;
+  onSendMedia: (
+    conversationId: string,
+    file: File,
+    caption: string | undefined,
+    recordedAudio: boolean,
+    replyToMessageId: string | undefined,
+    onIntentReady: (intentId: string) => void
+  ) => Promise<boolean>;
   completedMediaIntent: string | null;
   onLoadTemplates: (conversationId: string) => Promise<WhatsAppTemplateRow[]>;
   onSendTemplate: (
@@ -6884,7 +6904,8 @@ function Atendimento({
   const [sendingMessage, setSendingMessage] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ConversationMessageRow | null>(null);
   const [sendingAttachment, setSendingAttachment] = useState(false);
-  const mediaFilesInFlight = useRef(new Map<string, File>());
+  const [imageDropScope, setImageDropScope] = useState<AbortSignal | null>(null);
+  const mediaIntentByFile = useRef(new WeakMap<File, string>());
   const [retryingMessageId, setRetryingMessageId] = useState<string | null>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
@@ -6896,17 +6917,11 @@ function Atendimento({
   const [templateValues, setTemplateValues] = useState<string[]>([]);
   const [templateVariableDialogOpen, setTemplateVariableDialogOpen] = useState(false);
   const { filePreview, audioPreview, setFilePreview, setAudioPreview } = useAttendanceAttachments(selectedConversation?.id ?? null);
-  const currentMediaFiles = useRef({ file: filePreview?.file, audio: audioPreview?.file });
-  currentMediaFiles.current = { file: filePreview?.file, audio: audioPreview?.file };
   useEffect(() => {
-    const id = selectedConversation?.id;
-    if (!id || !completedMediaIntent) return;
-    const sent = mediaFilesInFlight.current.get(id);
-    if (!sent) return;
-    mediaFilesInFlight.current.delete(id);
-    if (currentMediaFiles.current.file === sent) setFilePreview(null);
-    if (currentMediaFiles.current.audio === sent) setAudioPreview(null);
-  }, [completedMediaIntent, selectedConversation?.id, setFilePreview, setAudioPreview]);
+    if (!completedMediaIntent) return;
+    if (filePreview && mediaIntentByFile.current.get(filePreview.file) === completedMediaIntent) setFilePreview(null);
+    if (audioPreview && mediaIntentByFile.current.get(audioPreview.file) === completedMediaIntent) setAudioPreview(null);
+  }, [completedMediaIntent, filePreview, audioPreview, setFilePreview, setAudioPreview]);
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferSaving, setTransferSaving] = useState(false);
   const [transferError, setTransferError] = useState("");
@@ -7429,17 +7444,51 @@ function Atendimento({
     }
   }
 
-  function handleFileChange(file?: File) {
-    if (!file) return;
+  function handleFileChange(file: File) {
+    if (!selectedConversation || sendingAttachment) return;
     setComposerError("");
-    if (file.size > 16 * 1024 * 1024) {
+    if (file.size > maxMediaSize) {
       setComposerError("Arquivo acima do limite de 16 MB.");
       return;
     }
     setFilePreview({
       file,
-      url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined
+      url: normalizeMimeType(file.type).startsWith("image/") ? URL.createObjectURL(file) : undefined
     });
+  }
+
+  function stageTransferredImage(files: File[]) {
+    if (!selectedConversation || sendingAttachment) return;
+    const error = getAttendanceImageError(files);
+    if (error) {
+      setComposerError(error);
+      return;
+    }
+    if (filePreview && !window.confirm("Substituir o anexo selecionado?")) return;
+    handleFileChange(files[0]);
+  }
+
+  function pasteImage(event: ReactClipboardEvent<HTMLTextAreaElement>) {
+    if (!selectedConversation) return;
+    const files = getTransferredFiles(event.clipboardData);
+    if (!files.length) return;
+    if (files.every(file => !normalizeMimeType(file.type).startsWith("image/")) && event.clipboardData.getData("text/plain")) return;
+    event.preventDefault();
+    stageTransferredImage(files);
+  }
+
+  function dragImageOverComposer(event: ReactDragEvent<HTMLFormElement>) {
+    if (!selectedConversation || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = sendingAttachment ? "none" : "copy";
+    if (!sendingAttachment) setImageDropScope(captureAttendanceView());
+  }
+
+  function dropImageOnComposer(event: ReactDragEvent<HTMLFormElement>) {
+    setImageDropScope(null);
+    if (!selectedConversation || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    stageTransferredImage(getTransferredFiles(event.dataTransfer));
   }
 
   async function sendMediaPreview(preview: { file: File }, caption?: string, recordedAudio = false) {
@@ -7448,13 +7497,9 @@ function Atendimento({
     setComposerError("");
     const scope = captureAttendanceView();
     try {
-      mediaFilesInFlight.current.set(selectedConversation.id, preview.file);
-      const confirmed = await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio, replyingTo?.id);
-      if (scope.aborted) return;
-      if (!confirmed) return;
-      if (currentMediaFiles.current.file === preview.file) setFilePreview(null);
-      if (currentMediaFiles.current.audio === preview.file) setAudioPreview(null);
-      mediaFilesInFlight.current.delete(selectedConversation.id);
+      await onSendMedia(selectedConversation.id, preview.file, caption, recordedAudio, replyingTo?.id, (intentId) => {
+        mediaIntentByFile.current.set(preview.file, intentId);
+      });
     } catch (error) {
       if (!scope.aborted) setComposerError(error instanceof Error ? error.message : "Falha ao enviar midia.");
     } finally {
@@ -8345,7 +8390,25 @@ function Atendimento({
           retryFailedTextMessage={retryFailedTextMessage}
         />
 
-        <form className="shrink-0 overflow-x-clip border-t border-slate-200 bg-white px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3" onSubmit={handleSubmit}>
+        <form
+          className={clsx(
+            "shrink-0 overflow-x-clip border-t border-slate-200 bg-white px-2 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] sm:pt-3 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] shadow-[0_-10px_28px_rgba(15,23,42,0.06)] sm:px-3",
+            imageDropScope && !imageDropScope.aborted && "ring-2 ring-inset ring-brand/50"
+          )}
+          onSubmit={handleSubmit}
+          onDragOver={dragImageOverComposer}
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+              setImageDropScope(null);
+            }
+          }}
+          onDrop={dropImageOnComposer}
+        >
+          {imageDropScope && !imageDropScope.aborted && (
+            <p role="status" className="mb-2 text-center text-xs font-semibold text-brand">
+              Solte a imagem para anexar
+            </p>
+          )}
           {composerError && (
             <div role="alert" className="mb-3 rounded-2xl border border-rose-100 bg-rose-50 px-3 py-2 text-sm text-rose-700">
               {composerError}
@@ -8398,6 +8461,7 @@ function Atendimento({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold text-slate-900">{filePreview.file.name}</p>
                     <p className="text-xs text-slate-500">{formatFileSize(filePreview.file.size)}</p>
+                    {filePreview.url && <p className="text-xs text-slate-500">Use o campo Mensagem para a legenda.</p>}
                   </div>
                   <button type="button" className="rounded-full px-3 py-1 text-sm text-slate-500 hover:bg-white" onClick={() => setFilePreview(null)}>
                     Remover
@@ -8626,6 +8690,7 @@ function Atendimento({
                 rows={1}
                 value={message}
                 onChange={(event) => updateComposerMessage(event.target.value)}
+                onPaste={pasteImage}
                 onKeyDown={handleComposerKeyDown}
               />
               <ComposerButton title="Anexar arquivo" disabled={!selectedConversation} onClick={() => fileInputRef.current?.click()}>
@@ -8738,6 +8803,7 @@ function Atendimento({
               rows={1}
               value={message}
               onChange={(event) => updateComposerMessage(event.target.value)}
+              onPaste={pasteImage}
               onKeyDown={handleComposerKeyDown}
             />
             <button
