@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { requireWriterMode } from "../../scripts/maintenance-mode.mjs";
 import { readMetaReplyMetadata, type MetaReplyMetadata } from "./meta-reply-metadata";
 import {
   extractMetaTemplateVariables,
@@ -285,6 +286,7 @@ export async function sendMetaTextMessage({
   contextMessageId?: string | null;
   signal?: AbortSignal;
 }) {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const response = await fetch(
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
@@ -317,6 +319,7 @@ export async function sendMetaTextMessage({
 export async function sendMetaChatbotMessage({ phoneNumberId, accessToken, payload }: {
   phoneNumberId: string; accessToken: string; payload: object;
 }): Promise<{ status: "SENT"; providerMessageId: string } | { status: "FAILED" | "UNKNOWN" }> {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   try {
     const response = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`, {
@@ -372,6 +375,7 @@ export async function uploadMetaMedia({
   bytes: Buffer;
   signal?: AbortSignal;
 }) {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const formData = new FormData();
   const fileBytes = bytes.buffer.slice(
@@ -422,6 +426,7 @@ export async function sendMetaImageMessage({
   mediaId: string;
   caption?: string;
 }) {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const response = await fetch(
     `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`,
@@ -480,6 +485,7 @@ export async function sendMetaMediaMessage({
   signal?: AbortSignal;
   opaqueCallbackData?: string;
 }) {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const mediaPayload =
     mediaType === "document"
@@ -753,6 +759,7 @@ export async function sendMetaTemplateMessage({
   signal?: AbortSignal;
   quiet?: boolean;
 }) {
+  requireWriterMode();
   const apiVersion = process.env.META_GRAPH_VERSION || "v20.0";
   const templateComponents = template?.components ?? [];
   const header = templateComponents.find((component) => component.type === "HEADER");

@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 type MaterializationLease = { id: string; leaseToken: string };
 type MaterializationOutcome = { state: "COMPLETED" | "NEEDS_REVIEW" | "RETRY" | "EXPIRED" } | null;
 type Queue = {
@@ -75,7 +76,7 @@ export function createOpenCreditMaterializationWorker(deps: WorkerDependencies, 
   }
 
   async function runOnce() {
-    if (inFlight) return { skipped: true as const };
+    if (isMaintenanceMode() || inFlight) return { skipped: true as const };
     inFlight = true;
     const started = Date.now();
     const batchLimit = boundedInteger(options.batchSize ?? openCreditMaterializationWorkerConfig(env).batchLimit, 1, maxBatchSize, 1);
@@ -202,7 +203,7 @@ export async function startOpenCreditMaterializationWorkerFromRuntime(env: Worke
     return { started, reason };
   };
   const mode = materializationWorkerMode(env);
-  if (!isOpenCreditMaterializationWorkerEnabled(env)) return finish(false, "disabled");
+  if (isMaintenanceMode() || !isOpenCreditMaterializationWorkerEnabled(env)) return finish(false, "disabled");
   if (mode.kind === "INVALID") return finish(false, "invalid_mode");
   const runtime = globalThis as WorkerRuntimeGlobal;
   if (runtime.__openCreditMaterializationWorkerV1?.isRunning()) return finish(false, "already_running");
@@ -210,7 +211,7 @@ export async function startOpenCreditMaterializationWorkerFromRuntime(env: Worke
   try { worker = await deps.createWorker(mode, env); }
   catch { return finish(false, "startup_error"); }
   // Imports may yield to another startup or to a configuration change.
-  if (!isOpenCreditMaterializationWorkerEnabled(env)) return finish(false, "disabled");
+  if (isMaintenanceMode() || !isOpenCreditMaterializationWorkerEnabled(env)) return finish(false, "disabled");
   if (materializationWorkerMode(env).kind === "INVALID") return finish(false, "invalid_mode");
   if (JSON.stringify(materializationWorkerMode(env)) !== JSON.stringify(mode)) return finish(false, "configuration_changed");
   if (runtime.__openCreditMaterializationWorkerV1?.isRunning()) return finish(false, "already_running");

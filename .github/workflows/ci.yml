@@ -45,6 +45,9 @@ jobs:
       - name: Lint
         run: npm run lint:ci
 
+      - name: Validate the maintenance server boundary
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/maintenance-http.test.ts
+
       - name: Validate navigation, profile visibility and company AI settings
         run: node --unhandled-rejections=strict --import tsx --test src/lib/sidebar-navigation.test.ts src/lib/company-ai-settings.test.ts src/lib/agenda-policy.test.ts src/lib/sem-margem-return.test.ts src/lib/team-policy.test.ts
 
@@ -766,3 +769,24 @@ jobs:
         env:
           AUTHORITY_POSTGRES_TEST: "1"
           SHADOW_TEST_DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_shadow_test?schema=public
+
+      - name: Rehearse maintenance webhooks on isolated PostgreSQL
+        env:
+          QEVORA_MAINTENANCE_MODE: "true"
+          AUTH_SECRET: synthetic-maintenance-ci-only
+        run: |
+          echo 'CREATE DATABASE qevora_maintenance_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL="postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_maintenance_test?schema=public"
+          rehearsal="$(mktemp -d "${RUNNER_TEMP}/qevora-maintenance.XXXXXX")"
+          cp prisma/schema.postgres.prisma "$rehearsal/"
+          cp -a prisma/migrations "$rehearsal/"
+          migration=20261208140000_chatbot_activation_controls
+          if [[ -d "$rehearsal/migrations/$migration" ]]; then
+            mv "$rehearsal/migrations/$migration" "$rehearsal/$migration"
+          fi
+          npx prisma migrate deploy --schema "$rehearsal/schema.postgres.prisma"
+          if [[ -d "$rehearsal/$migration" ]]; then
+            mv "$rehearsal/$migration" "$rehearsal/migrations/$migration"
+            export QEVORA_07D_MIGRATION_SCHEMA="$rehearsal/schema.postgres.prisma"
+          fi
+          node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/maintenance-webhook-postgres.integration.ts

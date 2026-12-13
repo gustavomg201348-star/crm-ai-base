@@ -1,4 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 
 const MAX_SEQUENCE = BigInt("9223372036854775807");
 export class InboundEventError extends Error {
@@ -16,7 +17,12 @@ export async function inboundEventTransaction<T>(
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await db.$transaction(work, {
+      return await db.$transaction(async tx => {
+        if (isMaintenanceMode() && /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "")) {
+          await tx.$executeRaw`SET LOCAL lock_timeout = '1800ms'`;
+        }
+        return work(tx);
+      }, {
         isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 2000, timeout: 5000,
       });
     } catch (error) {

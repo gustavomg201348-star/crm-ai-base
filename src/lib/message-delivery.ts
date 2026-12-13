@@ -34,7 +34,7 @@ export async function updateMessageDeliveryStatus({
   status: string;
   errorMessage?: string | null;
   errorCode?: string | null;
-}, db: PrismaClient = prisma) {
+}, db: PrismaClient = prisma, acknowledgeExisting = false) {
   const normalizedStatus = normalizeDeliveryStatus(status);
   const statusAt = new Date();
   const scopedWhere = buildMessageDeliveryScope({ companyId, channelId, providerMessageId });
@@ -54,9 +54,11 @@ export async function updateMessageDeliveryStatus({
         status: message.status, readAt: message.readAt, body: message.body }, data: {
         status: nextStatus, ...(nextBody !== message.body ? { body: nextBody } : {}), ...(firstRead ? { readAt: statusAt } : {})
       } });
+      // A concurrent change cannot stand in for recording this receipt. Let Meta retry.
+      if (acknowledgeExisting && updated.count !== 1) throw new Error("DELIVERY_RECEIPT_CONCURRENT_WRITE");
       changed += updated.count;
     }
-    return changed;
+    return acknowledgeExisting ? messages.length : changed;
   });
 }
 
