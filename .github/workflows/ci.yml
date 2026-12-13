@@ -777,6 +777,11 @@ jobs:
         run: |
           echo 'CREATE DATABASE qevora_maintenance_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
           export DATABASE_URL="postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_maintenance_test?schema=public"
+          transition="$(mktemp -d "${RUNNER_TEMP}/qevora-transition.XXXXXX")"
+          git fetch --depth=1 origin refs/heads/codex/maintenance-webhook-transition-v1
+          git archive 6be96272cb32d90c9d87c40106075ab3659063ac | tar -x -C "$transition"
+          (cd "$transition" && npm ci --no-audit --no-fund && npm run prisma:generate:prod)
+          export QEVORA_TRANSITION_FIXTURE_CWD="$transition"
           rehearsal="$(mktemp -d "${RUNNER_TEMP}/qevora-maintenance.XXXXXX")"
           cp prisma/schema.postgres.prisma "$rehearsal/"
           cp -a prisma/migrations "$rehearsal/"
