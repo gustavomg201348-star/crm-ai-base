@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { processInboundMessage } from "@/lib/inbound-message";
 import { ReplyEvidencePersistenceError } from "@/lib/meta-reply-ingestion";
-import { authenticateMetaInboundBatch, InboundProvenanceError } from "@/lib/meta-inbound-provenance";
 import {
   parseMetaWebhookMessages,
   parseMetaWebhookStatuses
@@ -100,6 +99,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const maintenance = isMaintenanceMode();
+  let provenanceError: typeof import("@/lib/meta-inbound-provenance").InboundProvenanceError | undefined;
   try {
     // Fatal decoding prevents different invalid byte sequences from becoming the same
     // replacement-character string before HMAC. Preserve BOM rather than stripping bytes.
@@ -159,6 +159,8 @@ export async function POST(request: NextRequest) {
       entry.changes?.some(change => (change.value?.messages?.length ?? 0) > 0)));
     if (metaMessages.length || hasMessageItems) {
       // Authenticate the ENTIRE batch before channel touches or inbound functional writes.
+      const { authenticateMetaInboundBatch, InboundProvenanceError } = await import("@/lib/meta-inbound-provenance");
+      provenanceError = InboundProvenanceError;
       const authenticated = await authenticateMetaInboundBatch({ db: prisma, rawBody,
         signature: request.headers.get("x-hub-signature-256") });
       const results = [];
@@ -342,7 +344,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ ok: true, conversation });
   } catch (error) {
-    if (error instanceof InboundProvenanceError) {
+    if (provenanceError && error instanceof provenanceError) {
       return publicErrorResponse({ code: "FORBIDDEN", status: error.code.startsWith("REPLAY_") ? 409 : 403 });
     }
     safeLogError("whatsapp-webhook-audit", error, {
