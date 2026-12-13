@@ -10,7 +10,7 @@ const variant=process.env.QEVORA_HISTORY_VARIANT;assert(['legacy','paginated'].i
 const {chromium}=await import(pathToFileURL(resolve(process.env.QEVORA_PLAYWRIGHT_PATH,'index.mjs')).href);
 const output=resolve(process.env.QEVORA_BROWSER_OUTPUT);await mkdir(output,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.QEVORA_BROWSER_EXECUTABLE??(process.platform==='win32'?'C:/Program Files/Google/Chrome/Application/chrome.exe':'/usr/bin/google-chrome'),headless:true,
-  args:['--enable-precise-memory-info','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+  args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--enable-precise-memory-info','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
 const syntheticMessage=i=>({id:'m'+String(i).padStart(6,'0'),direction:i%2?'outbound':'inbound',body:'Synthetic history '+i+' '+'x'.repeat(180),
   createdAt:new Date(1700000000000+Math.floor(i/10)*1000).toISOString(),type:'text',status:i%3?'read':'sent',readAt:i%3?new Date(1).toISOString():null,senderType:i%2?'agent':'customer',
   mediaUrl:null,mediaId:null,fileName:null,mimeType:null,templateName:null,templateLanguage:null,templateVariables:null,providerMessageId:null,replyTo:null});
@@ -21,8 +21,11 @@ function conversation(id,messages){return {id,status:'OPEN',channelId:'synthetic
   contact:{id:'synthetic-contact-'+id,name:id==='c'?'Synthetic Customer':'Other Synthetic',phone:'SYNTHETIC',cpf:null,email:null,temperature:'COLD',tags:[]},lastMessage:messages.at(-1)??null,messages};}
 async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
   // Next dev uses eval; production CSP is preserved in the repo and is not under test here.
-  const context=await browser.newContext({viewport:viewport??(mobile?{width:390,height:844}:{width:1440,height:1000}),serviceWorkers:'block',bypassCSP:false});
+  const context=await browser.newContext({viewport:viewport??(mobile?{width:390,height:844}:{width:1440,height:1000}),serviceWorkers:'block',permissions:['clipboard-read','clipboard-write','microphone'],bypassCSP:false});
   await context.addInitScript(()=>{
+    const revoke = URL.revokeObjectURL.bind(URL);
+    window.__revokedPreviewUrls = [];
+    URL.revokeObjectURL = url => { window.__revokedPreviewUrls.push(url); revoke(url); };
     class SyntheticEvents extends EventTarget {static instances=[];static created=0;onopen=null;onerror=null;constructor(){super();SyntheticEvents.created++;SyntheticEvents.instances.push(this);setTimeout(()=>this.onopen?.(new Event('open')),0);}close(){SyntheticEvents.instances=SyntheticEvents.instances.filter(x=>x!==this);}}
     window.EventSource=SyntheticEvents;window.__syntheticEvents=SyntheticEvents;
   });
@@ -30,6 +33,8 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
   let data=Array.from({length:n},(_,i)=>syntheticMessage(i)),version=0,offline=false,denied=false,olderDelay=0,uncertainOnce=false,sends=0;
   const intentions=new Map(),mediaIntentions=new Map();let mediaAcceptances=0,mediaPosts=0,mediaReconciles=0,mediaPending=true,mediaDelay=0;
+  const mediaRequests=[];
+  let sessionCompany=company;
   const counts=[],apiCounts=[],tokens=new Map();let serial=0;
   const token=(offset,head,mode)=>{const id=String(++serial);tokens.set(id,{offset,head,mode,version});return id;};
   await context.route('**/*',async route=>{
@@ -41,7 +46,9 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
     if(selected&&offline)return route.abort('failed');
     let status=200,body={};
     const c=conversation('c',data),metadata={...c,messages:[],lastMessage:null};
-    if(path==='/api/auth/session')body={company,user};
+    if(path==='/api/auth/session')body=sessionCompany?{company:sessionCompany,user}:{};
+    else if(path==='/api/auth/logout')sessionCompany=null;
+    else if(path==='/api/auth/login'){sessionCompany={...company,id:'synthetic-company-2'};data=Array.from({length:n},(_,i)=>syntheticMessage(i));body={company:sessionCompany,user};}
     else if(path==='/api/reference')body={origins:[],stages:[],tags:[],users:[user]};
     else if(path==='/api/settings/ai')body={settings:{mode:'OFF'}};
     else if(path==='/api/users/me/status')body={status:{userId:user.id,availabilityStatus:'ONLINE',updatedAt:new Date(1700000000000).toISOString(),lastSeenAt:new Date(1700000000000).toISOString(),fallback:false}};
@@ -66,11 +73,14 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
       const raw=request.postDataBuffer().toString('utf8');
       const field=name=>raw.match(new RegExp('name="'+name+'"\\r\\n\\r\\n([^\\r\\n]*)'))?.[1];
       const intentId=field('intentId'),reconcile=field('reconcileOnly')==='true';assert(intentId,'multipart intention required');
+      assert.equal(request.headers()['x-qevora-mutation'], 'compact-v1');
+      mediaRequests.push({intentId, reconcile, name:raw.match(/filename="([^"]+)"/)?.[1], caption:field('caption'), recordedAudio:field('recordedAudio')});
       if(reconcile)mediaReconciles++;
       let accepted=mediaIntentions.get(intentId);
       if(!accepted&&!reconcile){mediaAcceptances++;accepted={...syntheticMessage(data.length),id:'manual-media:'+intentId,type:'document',direction:'outbound',createdAt:new Date().toISOString(),body:'Synthetic caption',fileName:'synthetic.pdf',providerMessageId:'synthetic-media-'+intentId};mediaIntentions.set(intentId,accepted);}
       if(mediaDelay)await new Promise(r=>setTimeout(r,mediaDelay));
-      if(mediaPending&&!reconcile){status=503;body={error:'Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar.',code:'MEDIA_ACCEPTED_PENDING',delivery:{intentId,state:'ACCEPTED',canRetry:false,canRetryUpload:false}};}
+      if(mediaPending==='UNKNOWN'&&!reconcile){status=503;body={error:'Resultado UNKNOWN sintético.',code:'MEDIA_OUTCOME_UNKNOWN',delivery:{intentId,state:'UNKNOWN',canRetry:false,canRetryUpload:false}};}
+      else if(mediaPending&&!reconcile){status=503;body={error:'Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar.',code:'MEDIA_ACCEPTED_PENDING',delivery:{intentId,state:'ACCEPTED',canRetry:false,canRetryUpload:false}};}
       else {if(accepted&&!data.some(m=>m.id===accepted.id))data.push(accepted);body={conversation:conversation('c',data),delivery:{intentId,state:'COMPLETED',canRetry:false,canRetryUpload:false}};}
     }
     else if(path==='/api/conversations/c'&&request.method()==='GET')body={conversation:params.get('history')==='none'?metadata:c};
@@ -93,6 +103,13 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
     else if(path.includes('/opportunity-summary'))body={summary:null};
     else if(path.includes('/notes'))body={notes:[]};
     else {status=503;body={error:'SYNTHETIC_UNUSED_ENDPOINT'};}
+    if(path.endsWith('/messages/media') && status<300 && body.conversation){
+      const {conversation:row,...rest}=body,{messages,lastMessage,...base}=row;
+      const meta={summary:null,aiProfile:null,aiLastSuggestion:null,assignmentStatus:row.agent?'ASSIGNED':'UNASSIGNED',...base,contact:{internalNote:null,origin:'Synthetic',stage:'Synthetic',owner:'Synthetic',lastMessage:null,...base.contact}};
+      body={...rest,mutation:{version:'conversation-mutation.v1',kind:'metadata_snapshot',history:'not_included',conversation:meta}};
+      const accepted=messages.find(message=>message.id==='manual-media:'+rest.delivery.intentId);
+      if(accepted)body.message={id:accepted.id,conversationId:row.id};
+    }
     const json=JSON.stringify(body),record={path,params:params.toString(),bytes:Buffer.byteLength(json),status,kind:path==='/api/conversations/c'||path.endsWith('/messages/history')?'timeline':'auxiliary'};
     apiCounts.push(record);if(selected)counts.push(record);
     return route.fulfill({status,contentType:'application/json',body:json});
@@ -110,7 +127,7 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     return page.evaluate(openingMs=>({openingMs,recentMs:performance.now()-window.__opening,rendered:document.querySelectorAll('[data-message-id]').length,
       heapBytes:performance.memory?.usedJSHeapSize??null,nodes:document.getElementsByTagName('*').length}),openingMs);},
-    mediaStats:()=>({mediaAcceptances,mediaPosts,mediaReconciles}),mediaMode(pending,delay=0){mediaPending=pending;mediaDelay=delay;},add(count){const base=data.length,last=Date.parse(data.at(-1)?.createdAt??'2023-11-14T00:00:00Z');data.push(...Array.from({length:count},(_,i)=>({...syntheticMessage(base+i),createdAt:new Date(last+(Math.floor(i/10)+1)*1000).toISOString()})));},
+    mediaRequests,mediaStats:()=>({mediaAcceptances,mediaPosts,mediaReconciles}),mediaMode(pending,delay=0){mediaPending=pending;mediaDelay=delay;},add(count){const base=data.length,last=Date.parse(data.at(-1)?.createdAt??'2023-11-14T00:00:00Z');data.push(...Array.from({length:count},(_,i)=>({...syntheticMessage(base+i),createdAt:new Date(last+(Math.floor(i/10)+1)*1000).toISOString()})));},
     late(){const at=Math.max(0,data.length-60);data.splice(at,0,{...syntheticMessage(999999),id:'late-synthetic',createdAt:data[at].createdAt});version++;},
     olderDelay(ms){olderDelay=ms;},
     uncertain(){uncertainOnce=true;},sends:()=>sends,
@@ -126,8 +143,173 @@ async function prepare(n,{mobile=false,clock=false,viewport=null}={}){
 }
 
 
+const imageTransfer = (element, { type, name, event, size }) => {
+  const data = new DataTransfer();
+  const canvas = document.createElement('canvas');
+  canvas.width = 180;
+  canvas.height = 120;
+  const draw = canvas.getContext('2d');
+  draw.fillStyle = '#2563eb';
+  draw.fillRect(0, 0, 180, 120);
+  draw.fillStyle = '#fff';
+  draw.font = '17px sans-serif';
+  draw.fillText('QEVORA TESTE', 18, 64);
+  const bytes = size ? new Uint8Array(size) : Uint8Array.from(
+    atob(canvas.toDataURL(type).split(',')[1]), ch => ch.charCodeAt(0)
+  );
+  data.items.add(new File([bytes], name, { type }));
+  const init = { bubbles: true, cancelable: true };
+  if (event === 'paste') {
+    return !element.dispatchEvent(new ClipboardEvent('paste', { ...init, clipboardData: data }));
+  }
+  return !element.dispatchEvent(new DragEvent(event, { ...init, dataTransfer: data }));
+};
+
+async function verifyClipboard(mobile) {
+  const app = await prepare(12, { mobile });
+  const { page } = app;
+  const attachment = name => page.getByText(name, { exact: true });
+  try {
+    await app.open();
+    const input = page.getByRole('textbox', { name: 'Mensagem' }).filter({ visible: true });
+    const form = input.locator('xpath=ancestor::form');
+    const png = { type: 'image/png', name: 'print-sintetico.png', event: 'paste' };
+    const jpeg = { type: 'image/jpeg', name: 'imagem-sintetica.jpg', event: 'paste' };
+    const send = form.getByRole('button', { name: 'Enviar', exact: true });
+    const remove = form.getByRole('button', { name: 'Remover', exact: true });
+
+    await input.focus();
+    await page.evaluate(() => navigator.clipboard.writeText('Legenda sintética'));
+    await input.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v');
+    await input.evaluate(element => {
+      if (element.value !== 'Legenda sintética') throw Error('Colagem nativa de texto falhou');
+    });
+    assert.equal(await input.evaluate(element => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData('text/uri-list', 'https://fixture.invalid/copied-image.png');
+      return element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }), true);
+
+    if (!mobile) {
+      await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 20;
+        canvas.height = 20;
+        canvas.getContext('2d').fillRect(0, 0, 20, 20);
+        const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      });
+      await input.press(process.platform === 'darwin' ? 'Meta+v' : 'Control+v');
+      await form.locator('[style*="blob:"]').waitFor();
+      await remove.click();
+      assert.equal(app.mediaStats().mediaPosts, 0);
+      assert.equal(await input.inputValue(), 'Legenda sintética');
+    }
+    assert.equal(await input.evaluate(imageTransfer, png), true);
+    await attachment(png.name).waitFor();
+    const previewUrl = () => form.locator('[style*="blob:"]').evaluate(element => element.style.backgroundImage.slice(5, -2));
+    const originalUrl = await previewUrl();
+    assert.equal(await input.inputValue(), 'Legenda sintética');
+    assert.equal(app.mediaStats().mediaPosts, 0);
+    assert.equal(await page.evaluate(() => [...Object.values(localStorage), ...Object.values(sessionStorage)]
+      .some(value => /blob:|data:image|print-sintetico\.png/.test(value))), false);
+    await page.screenshot({ path: resolve(output, mobile ? 'depois-mobile.png' : 'depois-desktop.png') });
+
+    page.once('dialog', dialog => dialog.dismiss());
+    await input.evaluate(imageTransfer, png);
+    assert.equal(await previewUrl(), originalUrl);
+    await input.evaluate(imageTransfer, { ...jpeg, type: 'image/gif' });
+    await form.getByRole('alert').getByText(/Formato de imagem incompatível/).waitFor();
+    await input.evaluate(imageTransfer, { ...png, size: 16 * 1024 * 1024 + 1 });
+    await form.getByRole('alert').getByText(/acima do limite/).waitFor();
+    assert.equal(await previewUrl(), originalUrl);
+    await remove.click();
+    await attachment(png.name).waitFor({ state: 'detached' });
+    assert(await page.evaluate(url => window.__revokedPreviewUrls.includes(url), originalUrl));
+
+    await input.evaluate(imageTransfer, jpeg);
+    await attachment(jpeg.name).waitFor();
+    page.once('dialog', dialog => dialog.accept());
+    assert.equal(await form.evaluate(imageTransfer, { ...png, event: 'dragover' }), true);
+    await form.getByText('Solte a imagem para anexar', { exact: true }).waitFor();
+    assert.equal(await form.evaluate(imageTransfer, { ...png, event: 'drop' }), true);
+    await attachment(png.name).waitFor();
+    assert.equal(await form.getByText('Solte a imagem para anexar', { exact: true }).count(), 0);
+    assert.equal(app.mediaStats().mediaPosts, 0);
+
+    await page.evaluate(() => document.querySelector('[data-conversation-id="other"]').click());
+    await attachment(png.name).waitFor({ state: 'detached' });
+    assert.equal(await input.inputValue(), '');
+    await app.open();
+    await attachment(png.name).waitFor();
+    assert.equal(await input.inputValue(), 'Legenda sintética');
+
+    app.mediaMode('UNKNOWN', 150);
+    await send.evaluate(button => { button.click(); button.click(); });
+    const reconcile = page.getByRole('button', { name: 'Verificar mídia sem reenviar', exact: true });
+    await reconcile.waitFor();
+    await page.getByText('Resultado UNKNOWN sintético.', { exact: true }).waitFor();
+    assert.deepEqual(app.mediaStats(), { mediaAcceptances: 1, mediaPosts: 1, mediaReconciles: 0 });
+    assert.equal(app.mediaRequests[0].caption, 'Legenda sintética');
+    assert.equal(app.mediaRequests[0].name, png.name);
+
+    page.once('dialog', dialog => dialog.accept());
+    await input.evaluate(imageTransfer, jpeg);
+    await attachment(jpeg.name).waitFor();
+    await send.click();
+    await page.getByText(/Existe uma mídia pendente diferente/).waitFor();
+    assert.equal(app.mediaStats().mediaPosts, 1);
+    await reconcile.click();
+    await page.getByText('Mídia enviada e confirmada no histórico.', { exact: true }).waitFor();
+    assert.deepEqual(app.mediaStats(), { mediaAcceptances: 1, mediaPosts: 2, mediaReconciles: 1 });
+    assert.equal(app.mediaRequests[1].intentId, app.mediaRequests[0].intentId);
+    assert.equal(app.mediaRequests[1].name, undefined);
+    await attachment(jpeg.name).waitFor();
+    assert.equal(await input.inputValue(), 'Legenda sintética');
+
+    if (!mobile) {
+      await remove.click();
+      app.mediaMode(false);
+      await form.getByRole('button', { name: 'Gravar audio', exact: true }).click();
+      await form.getByText(/Gravando audio/).waitFor();
+      await page.waitForTimeout(650);
+      await form.getByRole('button', { name: 'Parar', exact: true }).click();
+      const audio = form.locator('audio[src^="blob:"]');
+      await audio.waitFor();
+      await audio.evaluate(async player => { await player.play(); player.pause(); });
+      await form.getByRole('button', { name: 'Enviar audio', exact: true }).click();
+      await audio.waitFor({ state: 'detached' });
+      assert.equal(app.mediaRequests.at(-1).recordedAudio, 'true');
+
+      await input.evaluate(imageTransfer, jpeg);
+      await attachment(jpeg.name).waitFor();
+      const lastUrl = await previewUrl();
+      await page.getByRole('button', { name: 'Sair', exact: true }).click();
+      await page.getByRole('button', { name: 'Entrar', exact: true }).waitFor();
+      assert(await page.evaluate(url => window.__revokedPreviewUrls.includes(url), lastUrl));
+      await page.getByLabel('E-mail').fill('synthetic@invalid.test');
+      await page.getByLabel('Senha').fill('synthetic-only');
+      await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+      await page.getByRole('button', { name: 'Atendimento', exact: true }).first().click();
+      await app.open();
+      assert.equal(await attachment(jpeg.name).count(), 0);
+      assert.equal(await input.inputValue(), '');
+    }
+    assert.equal(app.errors.length, 0, app.errors.join(';'));
+    return { viewport: mobile ? '390x844' : '1440x900', clipboardAndDropPosts: 0,
+      explicitImagePosts: 1, reconcilePosts: 1, audioPosts: mobile ? 0 : 1, result: 'PASS' };
+  } catch (error) {
+    await page.screenshot({ path: resolve(output, mobile ? 'clipboard-failure-mobile.png' : 'clipboard-failure-desktop.png') });
+    throw error;
+  } finally { await app.close(); }
+}
+
 const results=[];
 try{
+if(process.env.QEVORA_CLIPBOARD_TEST==='1'){
+  for(const mobile of [false,true])results.push(await verifyClipboard(mobile));
+}
+if(process.env.QEVORA_CLIPBOARD_ONLY!=='1'){
 for(const mobile of [false,true]){
  const app=await prepare(150,{mobile,viewport:mobile?{width:390,height:844}:{width:1440,height:900}});
  try{
@@ -180,5 +362,6 @@ try{
  assert.equal(app.mediaStats().mediaAcceptances,2);assert.equal(app.mediaStats().mediaPosts,2);assert.equal(app.errors.length,0);
  results.push({differentFileBlockedBeforePost:true,deliberateNewIntent:true,previousIntentNotReplayed:true,draftPreserved:true,...app.mediaStats(),result:'PASS'});
 }finally{await app.close();}
+}
 console.log(JSON.stringify(results,null,2));await writeFile(resolve(output,'media-browser-results.json'),JSON.stringify(results,null,2));
 }finally{await browser.close();}
