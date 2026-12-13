@@ -92,7 +92,7 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts
 
       - name: Validate separate durable media intentions without changing text intentions
-        run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts src/components/attendance/attendance-image-input.test.ts
 
       - name: Validate compact attendance mutation contracts, compatibility and ordering
         run: node --unhandled-rejections=strict --import tsx --test src/lib/attendance-mutation.test.ts
