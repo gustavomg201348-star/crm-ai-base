@@ -105,7 +105,7 @@ export async function POST(request: NextRequest) {
     // replacement-character string before HMAC. Preserve BOM rather than stripping bytes.
     let rawBody: string;
     try { rawBody = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await request.arrayBuffer()); }
-    catch { throw new InboundProvenanceError("INVALID_ITEM"); }
+    catch { return publicErrorResponse({ code: "FORBIDDEN", status: 403 }); }
     let body:
       | {
           companyId?: string;
