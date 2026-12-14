@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { createInboundMessageWithDurableEvent, inboundEventTransaction, InboundEventError } from "./conversation-inbound-event";
+import { isTransientInboundDatabaseError } from "./prisma-errors";
 import { assertInboundEventTestDatabase } from "./conversation-inbound-event-test.guard";
 
 const root = "src/lib/conversation-inbound-event.ts";
@@ -94,13 +95,22 @@ test("expected snapshot binding cannot override or disagree with persisted scope
 test("only bounded serialization retries, no retries of uniqueness or arbitrary failures", async () => {
   for (const [code, sqlState, expectedCalls] of [
     ["P2034", "", 4], ["P1008", "", 4], ["P2028", "", 4], ["P2002", "", 1], ["P2003", "", 1],
-    ["P2010", "40001", 4], ["P2010", "40P01", 4], ["P2010", "23514", 1],
+    ["P2010", "40001", 4], ["P2010", "40P01", 4], ["P2010", "55P03", 4], ["P2010", "23514", 1],
   ] as const) {
     let calls = 0;
     const db = { $transaction: async () => { calls++; throw new Prisma.PrismaClientKnownRequestError("synthetic", { code, clientVersion: "5.22.0", meta: { code: sqlState } }); } } as unknown as PrismaClient;
     await assert.rejects(inboundEventTransaction(db, async () => null));
     assert.equal(calls, expectedCalls);
   }
+});
+test("inbound transient classification requires recognized Prisma errors", () => {
+  const known = (code: string, state?: string) => new Prisma.PrismaClientKnownRequestError("synthetic", { code, clientVersion: "test", meta: { code: state } });
+  assert.equal(isTransientInboundDatabaseError(known("P2010", "55P03")), true);
+  assert.equal(isTransientInboundDatabaseError(known("P2024")), true);
+  assert.equal(isTransientInboundDatabaseError(new Prisma.PrismaClientInitializationError("synthetic", "test", "P1001")), true);
+  assert.equal(isTransientInboundDatabaseError(known("P2010", "23514")), false);
+  assert.equal(isTransientInboundDatabaseError(known("P2002")), false);
+  assert.equal(isTransientInboundDatabaseError({ code: "P2010", meta: { code: "55P03" } }), false);
 });
 test("schema parity and additive no-backfill migration", () => {
   const sqlite = readFileSync("prisma/schema.prisma", "utf8"); const pg = readFileSync("prisma/schema.postgres.prisma", "utf8");
