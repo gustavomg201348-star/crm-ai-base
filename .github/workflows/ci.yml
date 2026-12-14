@@ -779,7 +779,7 @@ jobs:
           export DATABASE_URL="postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_maintenance_test?schema=public"
           transition="$(mktemp -d "${RUNNER_TEMP}/qevora-transition.XXXXXX")"
           git fetch --depth=1 origin refs/heads/codex/maintenance-webhook-transition-v1
-          git archive 76fda4950aa0715027252644d08e7c044e229e76 | tar -x -C "$transition"
+          git archive a75426d14cfb9aedcc2175fb2ff4269a4ebf33dc | tar -x -C "$transition"
           (cd "$transition" && npm ci --no-audit --no-fund && npm run prisma:generate:prod)
           export QEVORA_TRANSITION_FIXTURE_CWD="$transition"
           rehearsal="$(mktemp -d "${RUNNER_TEMP}/qevora-maintenance.XXXXXX")"
