@@ -1,5 +1,6 @@
 export type ConversationMessageRow = {
   id: string;
+  historicalConversation?: boolean;
   direction: string;
   body: string;
   createdAt: string;

@@ -77,6 +77,12 @@ test("preserves the reply identity, media player and manually retryable failures
   assert.match(html, /Tentar enviar novamente esta mensagem/);
 });
 
+test("historical messages do not offer reply or retry using the active conversation", () => {
+  const html = render([{ ...base, historicalConversation: true, providerMessageId: "synthetic-previous", direction: "outbound", status: "failed" }]);
+  assert.doesNotMatch(html, /aria-label="Responder a esta mensagem"/);
+  assert.doesNotMatch(html, /Tentar enviar novamente esta mensagem/);
+});
+
 test("provides named navigation and the full contact name on the compact header", () => {
   const fullName = "Contato sintético com sobrenome extenso";
   const html = renderToStaticMarkup(React.createElement(AttendanceMobileHeader, {

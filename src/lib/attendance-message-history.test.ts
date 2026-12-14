@@ -150,6 +150,33 @@ test("access revoked clears rendered history and server failures remain retryabl
   assert.equal(calls.length, 3);
 });
 
+test("changed cursor scope clears previously displayed history before rebuilding", async () => {
+  const { store, responses, ids } = fixture();
+  responses.push(page("history", ["old-private"], { syncCursor: "old-scope" }));
+  await store.load("initial");
+  responses.push(new HistoryRequestError(400));
+  responses.push(page("history", ["current-only"], { syncCursor: "new-scope" }));
+  await store.load("sync");
+  assert.deepEqual(ids(), ["current-only"]);
+});
+
+test("scope loss clears the previous history while the replacement request is pending", async () => {
+  let release!: (result: HistoryPage<Row>) => void;
+  let call = 0;
+  const store = new AttendanceMessageHistory<Row>(async () => {
+    call++;
+    if (call === 1) return page("history", ["prior-secret"], { syncCursor: "old" });
+    if (call === 2) throw new HistoryRequestError(400);
+    return new Promise(resolve => { release = resolve; });
+  });
+  store.select("scope", "a"); await store.load("initial");
+  const pending = store.load("sync");
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(store.snapshot().messages, []);
+  release(page("history", ["current"], { syncCursor: "new" })); await pending;
+  assert.deepEqual(store.snapshot().messages.map(message => message.id), ["current"]);
+});
+
 test("reconciliation coalesces signals, backs off, pauses while unavailable and resumes", async () => {
   let now = 10_000;
   let available = true;

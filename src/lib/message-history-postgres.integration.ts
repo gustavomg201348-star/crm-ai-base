@@ -36,6 +36,28 @@ test("read-only history pagination, compatibility, late arrivals and bounded pro
   const read = async (f: Fixture, query = "", actor = f.admin) => { const r = await history.GET(req(f,query,actor), ctx(f)); assert.equal(r.status,200,await r.clone().text()); assert.equal(r.headers.get("cache-control"),"no-store"); return r.json(); };
   const q = (name: string, token: string, limit = 50) => new URLSearchParams({ [name]: token, limit: String(limit) }).toString();
   try {
+    await t.test("resolved history is paginated for current assignee and revoked upon transfer", async () => {
+      const f = await fixture(4), other = await fixture(1);
+      await db.conversation.update({ where: { id: f.c.id }, data: { agentId: f.agent.id } });
+      const prior = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id, agentId: f.admin.id, status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const otherChannel = await db.channel.create({ data: { companyId: f.company.id, name: "Other synthetic", provider: "meta", type: "whatsapp" } });
+      const different = await db.conversation.create({ data: { contactId: f.contact.id, channelId: otherChannel.id, status: "RESOLVED" } });
+      const later = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id, status: "RESOLVED", createdAt: new Date("2100-01-01T00:00:00Z") } });
+      const oldIds = Array.from({ length: 80 }, () => randomUUID());
+      await db.message.createMany({ data: oldIds.map((id, index) => ({ id, conversationId: prior.id, direction: "inbound", body: "Synthetic prior", createdAt: new Date(1600000000000 + index) })) });
+      await db.message.create({ data: { conversationId: different.id, direction: "inbound", body: "EXCLUDED_CHANNEL_SYNTHETIC" } });
+      await db.message.create({ data: { conversationId: later.id, direction: "inbound", body: "EXCLUDED_FUTURE_SYNTHETIC" } });
+      const first = await read(f, "", f.agent); let page = first, all = [...first.messages];
+      while (page.page.hasMore) { page = await read(f, q("before", page.page.nextBeforeCursor), f.agent); all = [...page.messages, ...all]; }
+      assert.equal(all.length, 84); assert.equal(new Set(all.map((m: { id: string }) => m.id)).size, 84);
+      assert.equal(all.filter((m: { historicalConversation?: boolean }) => m.historicalConversation).length, 80);
+      assert(!JSON.stringify(all).includes("EXCLUDED_CHANNEL_SYNTHETIC"));
+      assert(!JSON.stringify(all).includes("EXCLUDED_FUTURE_SYNTHETIC"));
+      assert.equal((await history.GET(req(f, "", other.admin), ctx(f))).status, 404);
+      await db.conversation.update({ where: { id: f.c.id }, data: { agentId: f.admin.id } });
+      assert.equal((await history.GET(req(f, q("before", first.page.nextBeforeCursor), f.agent), ctx(f))).status, 403);
+      assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: prior.id } })).status, "RESOLVED");
+    });
     await t.test("empty and one-message conversations; empty sync discovers the first message", async () => {
       const f=await fixture(), empty=await read(f); assert.deepEqual(empty.messages,[]); assert.equal(empty.page.hasMore,false); assert(empty.page.syncCursor);
       await peer.message.create({ data: { conversationId:f.c.id,direction:"inbound",body:"Synthetic first" } });

@@ -69,7 +69,7 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
         const side = item.direction === "outbound" ? "right" : "left";
         const timelineEvent = getMessageTimelineEvent(item);
         const previousMessage = messages[index - 1] ?? null;
-        const retryableTextBody = getRetryableFailedTextBody(item);
+        const retryableTextBody = item.historicalConversation ? null : getRetryableFailedTextBody(item);
         const isRetryingMessage = retryingMessageId === item.id;
 
         return (
@@ -99,7 +99,7 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
                     : "Mensagem respondida"
               }
               onReply={
-                item.providerMessageId && !item.id.startsWith("optimistic-")
+                !item.historicalConversation && item.providerMessageId && !item.id.startsWith("optimistic-")
                   ? () => selectReplyMessage(item)
                   : undefined
               }
