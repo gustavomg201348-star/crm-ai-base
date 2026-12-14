@@ -11,6 +11,7 @@ import { updateCampaignDeliveryStatus } from "@/lib/campaigns";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import { updateMessageDeliveryStatus } from "@/lib/message-delivery";
 import { safeLogError, safeLogInfo } from "@/lib/safe-logger";
+import { isTransientInboundDatabaseError } from "@/lib/prisma-errors";
 import { applyWebhookDeliveryUpdates } from "@/lib/webhook-delivery-scope";
 import {
   resolveWebhookAcceptedVerifyTokens,
@@ -97,6 +98,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  let messageBatch = false;
   try {
     // Fatal decoding prevents different invalid byte sequences from becoming the same
     // replacement-character string before HMAC. Preserve BOM rather than stripping bytes.
@@ -131,6 +133,7 @@ export async function POST(request: NextRequest) {
     const hasMessageItems = Boolean((body as MetaWebhookPayload | null)?.entry?.some(entry =>
       entry.changes?.some(change => (change.value?.messages?.length ?? 0) > 0)));
     if (metaMessages.length || hasMessageItems) {
+      messageBatch = true;
       // Authenticate the ENTIRE batch before channel touches or inbound functional writes.
       const authenticated = await authenticateMetaInboundBatch({ db: prisma, rawBody,
         signature: request.headers.get("x-hub-signature-256") });
@@ -308,6 +311,6 @@ export async function POST(request: NextRequest) {
     safeLogError("whatsapp-webhook-audit", error, {
       operation: "webhook-post"
     });
-    return publicErrorResponse({ code: "INTERNAL_ERROR", status: 500 });
+    return publicErrorResponse({ code: "INTERNAL_ERROR", status: messageBatch && isTransientInboundDatabaseError(error) ? 503 : 500 });
   }
 }
