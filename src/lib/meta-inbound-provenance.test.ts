@@ -10,6 +10,7 @@ import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server";
 import * as realLogger from "./safe-logger";
 import * as metaWhatsapp from "./meta-whatsapp";
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { publicErrorResponse } from "./http-error-response";
 import { ReplyEvidencePersistenceError } from "./meta-reply-ingestion";
 
@@ -155,6 +156,7 @@ async function jsonBoundaryProbe(body: string | Uint8Array, options: {
   } });
   const dependencies: Record<string, unknown> = {
     "next/server": { NextResponse },
+    "../../../../../scripts/maintenance-mode.mjs": { isMaintenanceMode },
     "@/lib/safe-logger": realLogger,
     "@/lib/http-error-response": { publicErrorResponse },
     "@/lib/meta-inbound-provenance": security,

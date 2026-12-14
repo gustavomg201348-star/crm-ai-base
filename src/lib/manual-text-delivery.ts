@@ -1,3 +1,4 @@
+import { requireWriterMode } from "../../scripts/maintenance-mode.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import type { ManualTextSendIntent, Prisma } from "@prisma/client";
 import type { SessionUser } from "./auth";
@@ -131,6 +132,7 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
       ...(input.compactResponse ? { message: { id: "manual-text:" + row.id, conversationId: row.conversationId! } } : {}) };
   }
   return { async send(input: Input) {
+    requireWriterMode();
     if (!validSendIntentId(input.intentId)) deny("SEND_INTENT_REQUIRED", 400);
     input = { ...input, intentId: input.intentId.toLowerCase() };
     if (!input.reconcileOnly && (typeof input.body !== "string" || !input.body.trim())) deny("INVALID_REQUEST", 400);

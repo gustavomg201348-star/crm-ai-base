@@ -1,3 +1,4 @@
+import { requireWriterMode } from "../../scripts/maintenance-mode.mjs";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { beginCltCampaignSend, finishCltCampaignSend, type CltCampaignPermit } from "@/lib/chatbot-clt-campaign-send";
 import { createActivity } from "@/lib/activities";
@@ -338,6 +339,7 @@ async function refreshCampaignCounters(campaignId: string) {
 }
 
 export async function processCampaign(campaignId: string) {
+  requireWriterMode();
   const campaign = await prisma.campaign.findUnique({
     where: { id: campaignId },
     include: {
@@ -436,6 +438,7 @@ export async function processCampaign(campaignId: string) {
     : 0;
 
   for (const recipient of campaign.recipients) {
+    requireWriterMode();
     const currentCampaign = await prisma.campaign.findUnique({
       where: { id: campaign.id },
       select: { status: true }
@@ -656,7 +659,7 @@ export async function updateCampaignDeliveryStatus({
   status: string;
   errorCode?: string | null;
   errorMessage?: string | null;
-}, db: PrismaClient = prisma) {
+}, db: PrismaClient = prisma, acknowledgeExisting = false) {
   const normalized = normalizeDeliveryStatus(status), at = new Date();
   if (!["sent", "delivered", "read", "failed"].includes(normalized)) return null;
   return inboundEventTransaction(db, async tx => {
@@ -675,7 +678,9 @@ export async function updateCampaignDeliveryStatus({
     const firstDelivery = (normalized === "read" || normalized === "delivered") && !recipient.deliveredAt;
     const firstFailure = failure && !recipient.failedAt;
     const code = recipient.errorCode ?? (failure ? errorCode ?? null : null);
-    if (recipient.status === mappedStatus && detail === recipient.errorMessage && code === recipient.errorCode && !firstDelivery && !firstFailure) return null;
+    if (recipient.status === mappedStatus && detail === recipient.errorMessage && code === recipient.errorCode && !firstDelivery && !firstFailure) {
+      return acknowledgeExisting ? recipient : null;
+    }
     const updated = await tx.campaignRecipient.update({ where: { id: recipient.id }, data: {
       status: mappedStatus, errorCode: code, errorMessage: detail,
       ...(firstDelivery ? { deliveredAt: at } : {}), ...(firstFailure ? { failedAt: at } : {})

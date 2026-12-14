@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { lockCltCompanyGate } from "./chatbot-clt-company-control";
 import type { ChatbotEvent, ChatbotSession, Message, OutboundOperation } from "@prisma/client";
 import { authorityFingerprint, AuthorityError, type AuthorityScope } from "./conversation-authority-contract";
@@ -50,6 +51,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
   }
 
   async function ingestVerified(tx: AuthorityTx, message: Message): Promise<boolean> {
+    if (isMaintenanceMode()) return false;
     if (!message.metaReplySnapshot) return false;
     const snapshot = readReplySnapshot(message.metaReplySnapshot);
     const scope = scopeOf(snapshot);
@@ -291,6 +293,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
   }
 
   async function closeUnavailable(scope: AuthorityScope, sessionId: string) {
+    if (isMaintenanceMode()) return;
     const released = await storage.transaction(async tx => {
       await storage.lockConversation(tx, scope.companyId, scope.conversationId);
       const session = await tx.chatbotSession.findFirst({ where: { ...scope, id: sessionId, ...runtimeSession } });
@@ -300,6 +303,7 @@ export function createCltSessionRuntime(database: AuthorityDatabase, transport: 
   }
 
   async function drain(reportError: (error: unknown) => void = () => {}) {
+    if (isMaintenanceMode()) return;
     const now = new Date();
     const sessions = await db.chatbotSession.findMany({ where: { ...runtimeSession, OR: [{ expiresAt: { lte: now } },
       { campaign: { cltChatbotBinding: { enabled: false } } }] },

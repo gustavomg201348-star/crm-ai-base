@@ -214,7 +214,7 @@ test("status duplicado possui guards idempotentes", () => {
   assert.match(messageSource, /nextDeliveryStatus\(message.status, status, message.readAt\)/);
   assert.match(messageSource, /status: message.status, readAt: message.readAt, body: message.body/);
   assert.match(messageSource, /nextStatus === message.status && nextBody === message.body && !firstRead\) continue/);
-  assert.match(campaignSource, /recipient.status === mappedStatus[\s\S]*!firstDelivery && !firstFailure\) return null/);
+  assert.match(campaignSource, /recipient.status === mappedStatus[\s\S]*!firstDelivery && !firstFailure\)\s*\{\s*return acknowledgeExisting \? recipient : null;/);
 });
 
 test("status duplicado e no-op ate o Channel", async () => {
