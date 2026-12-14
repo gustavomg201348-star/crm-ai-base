@@ -44,9 +44,12 @@ test("maintenance preserves signed identifiers, retries, receipts and protected 
   const transitionCwd = process.env.QEVORA_TRANSITION_FIXTURE_CWD ?? process.cwd();
   const workers = [fixtureProcess(transitionCwd), fixtureProcess(transitionCwd)];
   try {
-    // Explicit projections let the combined Prisma client seed the pre-07D schema.
-    const company = await db.company.create({ data: { name: "Synthetic maintenance" }, select: { id: true } });
-    const other = await db.company.create({ data: { name: "Synthetic second tenant" }, select: { id: true } });
+    // A combined Prisma client adds model defaults to INSERT even with a narrow select.
+    // Seed only stable columns so the same rehearsal starts before or after 07D.
+    const company = { id: randomUUID() };
+    const other = { id: randomUUID() };
+    await db.$executeRaw`INSERT INTO "Company" (id, name)
+      VALUES (${company.id}, 'Synthetic maintenance'), (${other.id}, 'Synthetic second tenant')`;
     const source = await db.channel.create({ data: { companyId: company.id, name: "Synthetic Meta", type: "whatsapp",
       provider: "meta", status: "ACTIVE", appSecret: secret, phoneNumberId: randomUUID() } });
     const otherSource = await db.channel.create({ data: { companyId: other.id, name: "Other Meta", type: "whatsapp",
