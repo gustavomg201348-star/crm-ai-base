@@ -83,6 +83,21 @@ test("historical messages offer reply without retrying the old send", () => {
   assert.doesNotMatch(html, /Tentar enviar novamente esta mensagem/);
 });
 
+test("attendance separators follow segment boundaries when an older page is prepended", () => {
+  const older = { ...base, id: "old-1", historicalConversation: true, historicalSegmentId: "segment-1" };
+  const same = { ...older, id: "old-2" };
+  const other = { ...older, id: "old-3", historicalSegmentId: "segment-2" };
+  const current = { ...base, id: "current" };
+  const partial = render([same, other, current]);
+  const expanded = render([older, same, other, current]);
+  for (const html of [partial, expanded]) {
+    assert.equal((html.match(/aria-label="Atendimento anterior"/g) ?? []).length, 2);
+    assert.equal((html.match(/aria-label="Atendimento atual"/g) ?? []).length, 1);
+    assert.doesNotMatch(html, /Atendimento encerrado/);
+  }
+  assert.match(expanded, /data-message-id="old-1"[^]*data-message-id="old-2"[^]*data-message-id="old-3"[^]*data-message-id="current"/);
+});
+
 test("historical media uses an active conversation context instead of a direct URL", () => {
   const html = renderToStaticMarkup(React.createElement(AttendanceTimeline, {
     viewport: null, onTimelineScroll: skip, conversationId: "active", contactName: "Synthetic", messageHistory: loaded,

@@ -51,7 +51,7 @@ async function hydrate(tx: Tx, scope: HistoryScope, keys: readonly Key[], sessio
     const message = mapConversationMessage({ ...row, replyTo: quote?.conversationId === row.conversationId ? quote : null });
     const manualTextIntentId = intentByMessage.get(k.id);
     const historical = row.conversationId !== scope.conversationId;
-    return { ...message, ...(historical ? { historicalConversation: true, mediaUrl: null,
+    return { ...message, ...(historical ? { historicalConversation: true, historicalSegmentId: row.conversationId, mediaUrl: null,
       historicalMediaUnavailable: Boolean(row.mediaUrl && !row.mediaId) } : {}), ...(manualTextIntentId ? { manualTextIntentId } : {}) }; });
 }
 export async function getMessageHistory(db: PrismaClient, session: SessionUser, conversationId: string, params: URLSearchParams) {

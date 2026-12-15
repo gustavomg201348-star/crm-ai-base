@@ -91,6 +91,9 @@ jobs:
       - name: Validate strict scoped message history cursors
         run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts
 
+      - name: Validate historical media and reply authorization
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/historical-conversation-access.test.ts src/lib/historical-media-route.test.ts
+
       - name: Validate separate durable media intentions without changing text intentions
         run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts src/components/attendance/attendance-image-input.test.ts
 

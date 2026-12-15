@@ -53,6 +53,8 @@ test("read-only history pagination, compatibility, late arrivals and bounded pro
       while (page.page.hasMore) { page = await read(f, q("before", page.page.nextBeforeCursor), f.agent); all = [...page.messages, ...all]; }
       assert.equal(all.length, 84); assert.equal(new Set(all.map((m: { id: string }) => m.id)).size, 84);
       assert.equal(all.filter((m: { historicalConversation?: boolean }) => m.historicalConversation).length, 80);
+      assert.equal(new Set(all.filter((m: { historicalConversation?: boolean }) => m.historicalConversation).map((m: { historicalSegmentId: string }) => m.historicalSegmentId)).size, 1);
+      assert.equal(all.find((m: { id: string }) => m.id === oldIds[0]).historicalSegmentId, prior.id);
       assert.equal(all.find((m: { id: string }) => m.id === oldIds[0]).historicalMediaUnavailable, true);
       assert.equal(all.find((m: { id: string }) => m.id === oldIds[1]).historicalMediaUnavailable, false);
       assert(!JSON.stringify(all).includes("private.invalid"));
