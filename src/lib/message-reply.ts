@@ -119,9 +119,9 @@ export function mapQuotedReply(message: {
     body?: string | null;
     fileName?: string | null;
   } | null;
-}): QuotedReply | null {
+}, options?: { allowCrossConversation?: boolean }): QuotedReply | null {
   const localReply =
-    message.replyTo && message.replyTo.conversationId === message.conversationId
+    message.replyTo && (message.replyTo.conversationId === message.conversationId || options?.allowCrossConversation)
       ? message.replyTo
       : null;
   const providerMessageId =

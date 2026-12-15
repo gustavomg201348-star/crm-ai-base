@@ -1,5 +1,8 @@
 export type ConversationMessageRow = {
   id: string;
+  historicalConversation?: boolean;
+  historicalSegmentId?: string;
+  historicalMediaUnavailable?: boolean;
   direction: string;
   body: string;
   createdAt: string;

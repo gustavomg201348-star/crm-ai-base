@@ -220,7 +220,7 @@ export function mapConversation(conversation: ConversationListWithRelations & { 
           senderType: lastMessage.senderType
         }
       : null,
-    messages: conversation.messages.map(mapConversationMessage)
+    messages: conversation.messages.map(message => mapConversationMessage(message))
   };
 }
 

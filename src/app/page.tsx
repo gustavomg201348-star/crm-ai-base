@@ -1687,7 +1687,8 @@ export default function Home() {
   }, []);
   const selectedDetail = selection.scope === attendanceUserKey ? selection.conversation : null;
   const historyId = session && active === "atendimento" ? selectedDetail?.id ?? null : null;
-  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null]) : "";
+  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null,
+    selectedDetail?.contact.id ?? null, selectedDetail?.agent?.id ?? null, selectedDetail?.status ?? null]) : "";
   const { loader: messageHistory, snapshot: history } = useAttendanceMessageHistory<ConversationMessageRow>(historyKey, historyId);
   const [optimisticMessage, setOptimisticMessage] = useState<{ signal: AbortSignal; key: string; message: ConversationMessageRow } | null>(null);
   const selectedConversation = useMemo(() => {
@@ -8381,6 +8382,7 @@ function Atendimento({
           viewport={viewport}
           onTimelineScroll={onTimelineScroll}
           messages={selectedConversation?.messages}
+          conversationId={selectedConversation?.id}
           contactName={formatContactNameForUi(selectedConversation?.contact.name)}
           messageHistory={messageHistory}
           onRetryMessages={onRetryMessages}
