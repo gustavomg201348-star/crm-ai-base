@@ -50,7 +50,9 @@ async function hydrate(tx: Tx, scope: HistoryScope, keys: readonly Key[], sessio
     const quote = row.replyToMessageId ? quoteMap.get(row.replyToMessageId) : null;
     const message = mapConversationMessage({ ...row, replyTo: quote?.conversationId === row.conversationId ? quote : null });
     const manualTextIntentId = intentByMessage.get(k.id);
-    return { ...message, ...(row.conversationId !== scope.conversationId ? { historicalConversation: true } : {}), ...(manualTextIntentId ? { manualTextIntentId } : {}) }; });
+    const historical = row.conversationId !== scope.conversationId;
+    return { ...message, ...(historical ? { historicalConversation: true, mediaUrl: null,
+      historicalMediaUnavailable: Boolean(row.mediaUrl && !row.mediaId) } : {}), ...(manualTextIntentId ? { manualTextIntentId } : {}) }; });
 }
 export async function getMessageHistory(db: PrismaClient, session: SessionUser, conversationId: string, params: URLSearchParams) {
   const request = parseHistoryParameters(params);

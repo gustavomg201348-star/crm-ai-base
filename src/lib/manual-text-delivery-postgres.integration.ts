@@ -17,7 +17,16 @@ const code = (value: string) => (error: unknown) => error instanceof ManualTextD
 
 test("durable manual text delivery on real disposable PostgreSQL", { timeout: 120_000 }, async t => {
   let failHistory: string | null = null, failReceipts = false, failReset = false, allWritesAfterDispatch = false;
+  let dispatchGate: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | null = null;
+  let gateArmed = false;
   db.$use(async (params, next) => {
+    if (dispatchGate && params.model === "ManualTextSendIntent" && params.action === "findUniqueOrThrow") {
+      gateArmed = true;
+    }
+    if (dispatchGate && gateArmed && params.model === "Conversation" && params.action === "findFirst") {
+      const result = await next(params), gate = dispatchGate; dispatchGate = null; gateArmed = false;
+      gate.entered.resolve(); await gate.release.promise; return result;
+    }
     if (failHistory && params.model === "Message" && params.action === "create" && params.args.data.conversationId === failHistory && params.args.data.direction === "outbound") throw Error("SYNTHETIC_HISTORY_FAILURE");
     if (failReceipts && params.model === "ManualTextSendIntent" && params.action === "updateMany" && params.args.data.status === "ACCEPTED") throw Error("SYNTHETIC_RECEIPT_FAILURE");
     if (failReset && params.model === "ManualTextSendIntent" && params.action === "updateMany" && params.args.data.status === "PREPARED") throw Error("SYNTHETIC_RESET_FAILURE");
@@ -38,6 +47,44 @@ test("durable manual text delivery on real disposable PostgreSQL", { timeout: 12
   const database = { db, provider: "postgresql" as const };
   const receipt = () => ({ messages: [{ id: "wamid.synthetic." + randomUUID() }] });
   try {
+    await t.test("historical reply preserves the source and deduplicates the durable intent", async () => {
+      const f = await fixture(); let sent = 0; let context: string | undefined;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const delivery = createManualTextDelivery(database, async input => { sent++; context = input.contextMessageId ?? undefined; return receipt(); });
+      const input = { ...f.input, replyToMessageId: source.id, authorize: async () => true };
+      await delivery.send(input); await delivery.send(input);
+      assert.equal(sent, 1); assert.equal(context, source.providerMessageId);
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.conversation.id, direction: "outbound" } });
+      assert.equal(message.replyToMessageId, source.id); assert.equal(message.replyToProviderMessageId, source.providerMessageId);
+      assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: previous.id } })).status, "RESOLVED");
+    });
+    await t.test("historical reply cannot dispatch after session revocation", async () => {
+      const f = await fixture(); let sent = 0;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic", providerMessageId: "synthetic-" + randomUUID() } });
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      await assert.rejects(delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => false }), code("MESSAGE_NOT_DISPATCHED"));
+      assert.equal(sent, 0);
+    });
+    await t.test("transfer before final admission prevents a historical reply", async () => {
+      const f = await fixture(); let sent = 0;
+      const agent = await db.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic", email: randomUUID() + "@invalid.test", passwordHash: "not-a-login" } });
+      await db.conversation.update({ where: { id: f.conversation.id }, data: { agentId: agent.id } });
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic", providerMessageId: "synthetic-" + randomUUID() } });
+      const gate = { entered: deferred(), release: deferred() }; dispatchGate = gate;
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      const pending = delivery.send({ ...f.input, session: agent as SessionUser, replyToMessageId: source.id, authorize: async () => true });
+      await gate.entered.promise;
+      try { await peer.conversation.update({ where: { id: f.conversation.id }, data: { agentId: f.user.id } }); }
+      finally { gate.release.resolve(); }
+      await assert.rejects(pending, code("MESSAGE_NOT_DISPATCHED"));
+      assert.equal(sent, 0);
+    });
     await t.test("normal send, replay and identical text with distinct intentions", async () => {
       const f = await fixture(); let sent = 0;
       const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });

@@ -4,39 +4,54 @@ import clsx from "clsx";
 import { Download, FileText, Mic } from "lucide-react";
 import type { ConversationMessageRow } from "./attendance-message";
 
-export function AttendanceMessageContent({ item, side }: { item: ConversationMessageRow; side: "left" | "right" }) {
+export function AttendanceMessageContent({ item, side, conversationId }: { item: ConversationMessageRow; side: "left" | "right"; conversationId?: string }) {
+  const historicalUrl = item.historicalConversation && item.mediaId && conversationId
+    ? `/api/messages/${encodeURIComponent(item.id)}/media?conversationId=${encodeURIComponent(conversationId)}` : null;
+  const mediaUrl = item.historicalConversation ? historicalUrl : item.mediaUrl;
+  const hasMediaId = !item.historicalConversation && Boolean(item.mediaId);
+  const historicalMedia = item.historicalConversation && (
+    item.historicalMediaUnavailable || ["audio", "image", "video", "document"].includes(item.type ?? "") ||
+    /^(audio|image|video)\//i.test(item.mimeType ?? "") || isDocumentMimeType(item.mimeType) ||
+    item.type === "template" && Boolean(item.mediaUrl || item.historicalMediaUnavailable)
+  );
+  if (historicalMedia && !historicalUrl) {
+    return <div className="space-y-1"><p>Mídia antiga indisponível.</p>
+      {item.fileName && <p>{item.fileName}</p>}{item.body && <p>{item.body}</p>}</div>;
+  }
   return (
     <>
       {item.type === "audio" || item.mimeType?.startsWith("audio/") ? (
         <AudioMessage
           messageId={item.id}
           body={item.body}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
           side={side}
         />
       ) : item.type === "image" || item.mimeType?.startsWith("image/") ? (
         <ImageMessage
           messageId={item.id}
           body={item.body}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
           side={side}
         />
+      ) : item.type === "video" || item.mimeType?.startsWith("video/") ? (
+        <video controls preload="metadata" src={mediaUrl || (hasMediaId ? `/api/messages/${encodeURIComponent(item.id)}/media` : undefined)} />
       ) : item.type === "document" || isDocumentMimeType(item.mimeType) ? (
         <DocumentMessage
           messageId={item.id}
           body={item.body}
           fileName={item.fileName}
           mimeType={item.mimeType}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
           side={side}
         />
       ) : item.type === "template" ? (
         <TemplateMessage
           body={item.body}
-          mediaUrl={item.mediaUrl}
+          mediaUrl={mediaUrl}
           templateName={item.templateName}
           templateLanguage={item.templateLanguage}
           templateVariables={item.templateVariables}
@@ -251,7 +266,8 @@ function DocumentMessage({
   side: "left" | "right";
 }) {
   const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const downloadUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
+  const downloadUrl = mediaUrl?.startsWith("/api/messages/") && mediaUrl.includes("?conversationId=")
+    ? `${mediaUrl}&download=1` : mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
   const displayName = resolveDocumentName({ fileName, body, mimeType });
   const documentLabel = getDocumentLabel(mimeType);
   const isPdf = mimeType?.toLowerCase() === "application/pdf" || displayName.toLowerCase().endsWith(".pdf");

@@ -13,12 +13,14 @@ import { InvalidMessageReplyError, resolveOutboundReplyContext, type OutboundRep
 import { createActivity } from "./activities";
 import { conversationResponseInclude, mapConversationResponse } from "./conversations";
 import { createOutboundOperationService } from "./outbound-operation.service";
+import { resolveHistoricalReply } from "./historical-conversation-access";
 
 export const MANUAL_TEXT_TIMEOUT_MS = 15_000;
 export const validSendIntentId = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 type Input = { compactResponse?: boolean; session: SessionUser; channelId: string; conversationId?: string; to?: string;
-  body?: string; replyToMessageId?: string; intentId: unknown; reconcileOnly?: boolean; assignAgent?: boolean };
+  body?: string; replyToMessageId?: string; intentId: unknown; reconcileOnly?: boolean; assignAgent?: boolean;
+  signal?: AbortSignal; authorize?: (tx: Prisma.TransactionClient) => Promise<boolean> };
 type Snapshot = { reply: OutboundReplyContext | null; assignAgent: boolean };
 export class ManualTextDeliveryError extends Error {
   constructor(public code: string, public status: number, public delivery?: { intentId: string; state: string; canRetry: boolean }) { super(code); }
@@ -73,10 +75,15 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
       }
       if (input.conversationId && input.to && normalizeContactPhone(input.to) !== normalizeContactPhone(c.contact.phone)) deny("INVALID_REQUEST", 400);
       if (c.channelId && c.channelId !== channel.id || !canAccessConversation({ session: input.session, agentId: c.agentId })) deny("FORBIDDEN", 403);
-      const reply = await resolveOutboundReplyContext({ replyToMessageId: input.replyToMessageId, companyId: input.session.companyId,
+      let reply: OutboundReplyContext | null;
+      try { reply = await resolveOutboundReplyContext({ replyToMessageId: input.replyToMessageId, companyId: input.session.companyId,
         conversationId: c.id, channelId: c.channelId, findSource: ({ messageId, companyId, conversationId, channelId }) => tx.message.findFirst({
           where: { id: messageId, conversationId, conversation: { channelId, contact: { companyId } } },
-          include: { conversation: { include: { contact: true } } } }) });
+          include: { conversation: { include: { contact: true } } } }) }); }
+      catch (error) {
+        if (!(error instanceof InvalidMessageReplyError) || !input.replyToMessageId) throw error;
+        reply = await resolveHistoricalReply(tx, input.session, { ...c, companyId: c.contact.companyId }, input.replyToMessageId);
+      }
       return tx.manualTextSendIntent.update({ where: { id: intent.id }, data: { conversationId: c.id, contactId: c.contactId,
         replySnapshot: JSON.stringify({ reply, assignAgent: input.assignAgent !== false } satisfies Snapshot) } });
     });
@@ -108,7 +115,7 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
       if (current.status === "ACCEPTED") {
         const snapshot = JSON.parse(current.replySnapshot!) as Snapshot;
         const reply = snapshot.reply;
-        if (reply?.fields.replyToMessageId && !await tx.message.findFirst({ where: { id: reply.fields.replyToMessageId, conversationId: c.id } })) reply.fields.replyToMessageId = null;
+        if (reply?.fields.replyToMessageId && !await tx.message.findFirst({ where: { id: reply.fields.replyToMessageId, conversation: { contactId: c.contactId, channelId: c.channelId, contact: { companyId: current.companyId }, OR: [{ id: c.id }, { status: "RESOLVED", createdAt: { lte: c.createdAt } }] } } })) reply.fields.replyToMessageId = null;
         const message = await tx.message.create({ data: { id: "manual-text:" + current.id, conversationId: c.id, direction: "outbound", senderType: "agent",
           type: "text", body: current.body, providerMessageId: current.providerMessageId, status: "sent",
           createdAt: current.dispatchStartedAt ?? current.createdAt, ...(reply?.fields ?? {}) } });
@@ -174,9 +181,30 @@ export function createManualTextDelivery(database: AuthorityDatabase, transport 
       await withCltHumanSend(db, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId! }, row.actorUserId, async () => {
         observe?.({ companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId!, actorUserId: row.actorUserId,
           assignedUserId: c.agentId, intentId: row.intentId });
-        invoked = true;
-        const response = await transport({ phoneNumberId: channel.phoneNumberId!, accessToken, to: destination, body: row.body,
-          contextMessageId: reply?.contextMessageId, signal: AbortSignal.timeout(MANUAL_TEXT_TIMEOUT_MS) });
+        const dispatch = async () => {
+          invoked = true;
+          return await transport({ phoneNumberId: channel.phoneNumberId!, accessToken, to: destination, body: row.body,
+            contextMessageId: reply?.contextMessageId, signal: AbortSignal.timeout(MANUAL_TEXT_TIMEOUT_MS) });
+        };
+        let response: Awaited<ReturnType<typeof transport>>;
+        if (reply?.historical) {
+          const admitted = await db.$transaction(async tx => {
+            if (database.provider === "postgresql") {
+              await tx.$queryRaw`SELECT set_config('lock_timeout','1000ms',true),set_config('statement_timeout','2000ms',true)`;
+              await tx.$queryRaw`SELECT c.id FROM "Conversation" c JOIN "Contact" p ON p.id=c."contactId" WHERE c.id=${row.conversationId} AND p."companyId"=${row.companyId} FOR UPDATE OF c`;
+              await tx.$queryRaw`SELECT id FROM "User" WHERE id=${row.actorUserId} AND "companyId"=${row.companyId} FOR SHARE`;
+              await tx.$queryRaw`SELECT m.id FROM "Message" m JOIN "Conversation" c ON c.id=m."conversationId" JOIN "Contact" p ON p.id=c."contactId" WHERE m.id=${reply.fields.replyToMessageId} AND p."companyId"=${row.companyId} FOR SHARE OF m,c`;
+            } else await tx.$executeRaw`UPDATE "Conversation" SET id=id WHERE id=${row.conversationId}`;
+            const current = await access(tx, input, row);
+            if (!input.authorize || input.signal?.aborted || !await input.authorize(tx)) deny("FORBIDDEN", 403);
+            const refreshed = await resolveHistoricalReply(tx, input.session, { ...current, companyId: current.contact.companyId }, reply.fields.replyToMessageId!);
+            if (refreshed.contextMessageId !== reply.contextMessageId || input.signal?.aborted) deny("FORBIDDEN", 403);
+            const pending = dispatch();
+            void pending.catch(() => {});
+            return { pending };
+          }, { isolationLevel: "Serializable", maxWait: 2000, timeout: 5000 });
+          response = await admitted.pending;
+        } else response = await dispatch();
         accepted = readMetaMessageId(response);
         if (accepted) await acknowledge(row, token, accepted).catch(() => {});
         return response;

@@ -77,10 +77,41 @@ test("preserves the reply identity, media player and manually retryable failures
   assert.match(html, /Tentar enviar novamente esta mensagem/);
 });
 
-test("historical messages do not offer reply or retry using the active conversation", () => {
+test("historical messages offer reply without retrying the old send", () => {
   const html = render([{ ...base, historicalConversation: true, providerMessageId: "synthetic-previous", direction: "outbound", status: "failed" }]);
-  assert.doesNotMatch(html, /aria-label="Responder a esta mensagem"/);
+  assert.match(html, /aria-label="Responder a esta mensagem"/);
   assert.doesNotMatch(html, /Tentar enviar novamente esta mensagem/);
+});
+
+test("historical media uses an active conversation context instead of a direct URL", () => {
+  const html = renderToStaticMarkup(React.createElement(AttendanceTimeline, {
+    viewport: null, onTimelineScroll: skip, conversationId: "active", contactName: "Synthetic", messageHistory: loaded,
+    onRetryMessages: skip, onLoadOlderMessages: skip, retryingMessageId: null, selectReplyMessage: skip, retryFailedTextMessage: async () => {},
+    messages: ["image", "audio", "video", "document"].map(type => ({ ...base, id: type, type, historicalConversation: true,
+      mediaId: "synthetic-media", mediaUrl: "https://private.invalid/direct" }))
+  }));
+  assert.doesNotMatch(html, /private\.invalid/);
+  for (const type of ["image", "audio", "video", "document"]) assert(html.includes(`/api/messages/${type}/media?conversationId=active`));
+  assert.match(html, /<video/);
+  assert.match(html, /download=1/);
+});
+
+test("unavailable historical media preserves its message and never exposes the URL", () => {
+  const html = renderToStaticMarkup(React.createElement(AttendanceTimeline, {
+    viewport: null, onTimelineScroll: skip, conversationId: "active", contactName: "Synthetic", messageHistory: loaded,
+    onRetryMessages: skip, onLoadOlderMessages: skip, retryingMessageId: null, selectReplyMessage: skip, retryFailedTextMessage: async () => {},
+    messages: [...["image", "audio", "video", "document", "template"].map(type => ({ ...base, id: type, type,
+      body: `Legenda sintética ${type}`, fileName: type === "document" ? "documento.pdf" : null,
+      historicalConversation: true, historicalMediaUnavailable: true, mediaId: null, mediaUrl: null })), { ...base, id: "next", type: "text" }]
+  }));
+  assert.equal((html.match(/Mídia antiga indisponível\./g) ?? []).length, 5);
+  for (const type of ["image", "audio", "video", "document", "template"]) {
+    assert.match(html, new RegExp(`data-message-id="${type}"`));
+    assert(html.includes(`Legenda sintética ${type}`));
+  }
+  assert.match(html, /documento\.pdf/);
+  assert.match(html, /data-message-id="next"/);
+  assert.doesNotMatch(html, /private\.invalid/);
 });
 
 test("provides named navigation and the full contact name on the compact header", () => {

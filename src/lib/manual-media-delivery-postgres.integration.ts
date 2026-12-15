@@ -57,6 +57,18 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
   globalThis.fetch = async () => { throw Error("REAL_NETWORK_FORBIDDEN"); };
   const ledger = (input: ManualMediaInput) => db.manualMediaSendIntent.findUniqueOrThrow({ where: { companyId_intentId: { companyId: input.session.companyId, intentId: input.intentId as string } } });
   try {
+    await t.test("historical media reply keeps its source without a second dispatch", async () => {
+      const f = await fixture();
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const tr = transport(); const service = createManualMediaDelivery(database, tr.fake);
+      const input = { ...f.input, replyToMessageId: source.id, authorize: async () => true };
+      await service.send(input); await service.send({ ...input, reconcileOnly: true });
+      assert.equal(tr.counts().sends, 1);
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.c.id, direction: "outbound" } });
+      assert.equal(message.replyToMessageId, source.id); assert.equal(message.replyToProviderMessageId, source.providerMessageId);
+    });
     for (const role of ["ADMIN", "AGENT"] as const) await t.test("live completion preserves the authorized legacy assignment and opening: " + role, async () => {
       const f = await fixture(), tr = transport();
       await db.user.update({ where: { id: f.user.id }, data: { role } });

@@ -13,6 +13,7 @@ type AttendanceTimelineProps = {
   viewport: Ref<HTMLDivElement>;
   onTimelineScroll: UIEventHandler<HTMLDivElement>;
   messages: readonly ConversationMessageRow[] | undefined;
+  conversationId?: string;
   contactName: string;
   messageHistory: AttendanceTimelineStatus | null;
   onRetryMessages: () => void;
@@ -26,6 +27,7 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
   viewport,
   onTimelineScroll,
   messages,
+  conversationId,
   contactName,
   messageHistory,
   onRetryMessages,
@@ -99,12 +101,12 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
                     : "Mensagem respondida"
               }
               onReply={
-                !item.historicalConversation && item.providerMessageId && !item.id.startsWith("optimistic-")
+                item.providerMessageId && !item.id.startsWith("optimistic-")
                   ? () => selectReplyMessage(item)
                   : undefined
               }
             >
-              <AttendanceMessageContent item={item} side={side} />
+              <AttendanceMessageContent item={item} side={side} conversationId={conversationId} />
           </ChatBubble>
             {retryableTextBody && (
               <div className="flex justify-end">

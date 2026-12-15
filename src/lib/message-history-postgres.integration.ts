@@ -45,12 +45,17 @@ test("read-only history pagination, compatibility, late arrivals and bounded pro
       const later = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id, status: "RESOLVED", createdAt: new Date("2100-01-01T00:00:00Z") } });
       const oldIds = Array.from({ length: 80 }, () => randomUUID());
       await db.message.createMany({ data: oldIds.map((id, index) => ({ id, conversationId: prior.id, direction: "inbound", body: "Synthetic prior", createdAt: new Date(1600000000000 + index) })) });
+      await db.message.update({ where: { id: oldIds[0] }, data: { type: "template", mediaUrl: "https://private.invalid/synthetic" } });
+      await db.message.update({ where: { id: oldIds[1] }, data: { type: "image", mediaId: "synthetic-media", mediaUrl: "https://private.invalid/synthetic" } });
       await db.message.create({ data: { conversationId: different.id, direction: "inbound", body: "EXCLUDED_CHANNEL_SYNTHETIC" } });
       await db.message.create({ data: { conversationId: later.id, direction: "inbound", body: "EXCLUDED_FUTURE_SYNTHETIC" } });
       const first = await read(f, "", f.agent); let page = first, all = [...first.messages];
       while (page.page.hasMore) { page = await read(f, q("before", page.page.nextBeforeCursor), f.agent); all = [...page.messages, ...all]; }
       assert.equal(all.length, 84); assert.equal(new Set(all.map((m: { id: string }) => m.id)).size, 84);
       assert.equal(all.filter((m: { historicalConversation?: boolean }) => m.historicalConversation).length, 80);
+      assert.equal(all.find((m: { id: string }) => m.id === oldIds[0]).historicalMediaUnavailable, true);
+      assert.equal(all.find((m: { id: string }) => m.id === oldIds[1]).historicalMediaUnavailable, false);
+      assert(!JSON.stringify(all).includes("private.invalid"));
       assert(!JSON.stringify(all).includes("EXCLUDED_CHANNEL_SYNTHETIC"));
       assert(!JSON.stringify(all).includes("EXCLUDED_FUTURE_SYNTHETIC"));
       assert.equal((await history.GET(req(f, "", other.admin), ctx(f))).status, 404);
