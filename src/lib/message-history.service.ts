@@ -38,6 +38,14 @@ async function hydrate(tx: Tx, scope: HistoryScope, keys: readonly Key[], sessio
   const quoteIds = Array.from(new Set(rows.flatMap(r => r.replyToMessageId ? [r.replyToMessageId] : [])));
   // Batch references within the same conversation, even when outside this page. Never hydrate a foreign quote.
   const quotes = quoteIds.length ? await tx.message.findMany({ where: { id: { in: quoteIds }, conversationId: currentOnly ? scope.conversationId : { in: Array.from(new Set(rows.map(row => row.conversationId))) } }, select: historyQuoteSelect }) : [];
+  const foundQuoteIds = new Set(quotes.map(quote => quote.id));
+  const missingQuoteIds = quoteIds.filter(id => !foundQuoteIds.has(id));
+  if (scope.extended && scope.channelId && missingQuoteIds.length) quotes.push(...await tx.$queryRaw<Array<Prisma.MessageGetPayload<{ select: typeof historyQuoteSelect }>>>(Prisma.sql`
+    SELECT m.id,m."conversationId",m.direction,m."providerMessageId",m.type,m.body,m."fileName" FROM "Message" m
+    JOIN "Conversation" c ON c.id=m."conversationId" JOIN "Contact" p ON p.id=c."contactId"
+    WHERE m.id IN (${Prisma.join(missingQuoteIds)}) AND p."companyId"=${scope.companyId} AND c."contactId"=${scope.contactId}
+      AND c."channelId"=${scope.channelId} AND c.status='RESOLVED'
+      AND c."createdAt"<=${/^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? scope.currentCreatedAt : scope.currentCreatedAt.getTime()}`));
   const manualIds = rows.filter(row => row.direction === "outbound" && row.type === "text" && row.senderType === "agent").map(row => row.id);
   // Only the originating operator can see the opaque identity of a completed manual send.
   const intents = manualIds.length ? await tx.manualTextSendIntent.findMany({ where: {
@@ -48,7 +56,9 @@ async function hydrate(tx: Tx, scope: HistoryScope, keys: readonly Key[], sessio
   const quoteMap = new Map(quotes.map(q => [q.id, q])), messages = new Map(rows.map(r => [r.id, r]));
   return keys.map<HistoryMessage>(k => { const row = messages.get(k.id); if (!row) throw new MessageHistoryError(409, "HISTORY_CHANGED");
     const quote = row.replyToMessageId ? quoteMap.get(row.replyToMessageId) : null;
-    const message = mapConversationMessage({ ...row, replyTo: quote?.conversationId === row.conversationId ? quote : null });
+    const inaccessibleReply = Boolean(row.replyToMessageId && !quote);
+    const message = mapConversationMessage({ ...row, replyTo: quote ?? null }, { allowCrossConversation: scope.extended });
+    if (inaccessibleReply) message.replyTo = { id: null, providerMessageId: null, type: null, body: null, fileName: null };
     const manualTextIntentId = intentByMessage.get(k.id);
     const historical = row.conversationId !== scope.conversationId;
     return { ...message, ...(historical ? { historicalConversation: true, historicalSegmentId: row.conversationId, mediaUrl: null,

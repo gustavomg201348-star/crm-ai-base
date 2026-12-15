@@ -343,6 +343,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
           const channel = await tx.channel.findFirstOrThrow({ where: { id: row.channelId, companyId: row.companyId, provider: "meta", type: "whatsapp" } });
           if (channelDigest(channel) !== row.channelDigest || !channel.phoneNumberId) deny("MEDIA_BINDING_CHANGED");
           if (!resolveConversationChannelId(c) && await tx.channel.count({ where: { companyId: row.companyId, provider: "meta", type: "whatsapp", status: { in: ["ACTIVE", "CONNECTED"] } } }) !== 1) deny("MEDIA_BINDING_CHANGED");
+          if (snapshot.reply?.historical && database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "ConversationAuthority" WHERE "companyId"=${row.companyId} AND "channelId"=${row.channelId} AND "conversationId"=${row.conversationId} FOR UPDATE`;
           await requireCltHumanSend(tx, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId }, row.actorUserId);
           const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
           const native = await tx.outboundOperation.findUnique({ where: { companyId_channelId_logicalKey: { companyId: row.companyId, channelId: row.channelId, logicalKey: nativeKey(row) } } });

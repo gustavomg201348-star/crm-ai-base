@@ -12,7 +12,7 @@ test("historical media requires a live same-tenant, contact and channel binding"
     createdAt: new Date("2020-01-01T00:00:00Z"), contact: { companyId: "company" }, channelRef: { provider: "meta" } };
   const current = { id: "current", contactId: "contact", channelId: "channel", status: "PENDING", agentId: "agent",
     createdAt: new Date("2021-01-01T00:00:00Z"), contact: { companyId: "company" } };
-  let lookups = 0, revoke = false, revokeSession = false, online = true;
+  let lookups = 0, revoke = false, revokeSession = false, online = true, expired = false;
   const db = { message: { findFirst: async () => ({ id: "message", mediaId: "synthetic", conversationId: previous.id,
     fileName: "synthetic.bin", mimeType: "application/octet-stream", conversation: previous }) },
     conversation: { findFirst: async ({ where }: { where: { id: string } }) => where.id === current.id ? current : previous },
@@ -33,7 +33,7 @@ test("historical media requires a live same-tenant, contact and channel binding"
     assert.ok(Object.hasOwn(dependencies, name), "unexpected dependency"); return dependencies[name];
   }, loaded, loaded.exports);
   const original = globalThis.fetch;
-  globalThis.fetch = async () => { lookups++; if (lookups % 2) return Response.json({ url: "https://synthetic.invalid/file" });
+  globalThis.fetch = async () => { lookups++; if (expired) return Response.json({}, { status: 404 }); if (lookups % 2) return Response.json({ url: "https://synthetic.invalid/file" });
     if (revoke) current.agentId = "other"; if (revokeSession) online = false; return new Response("synthetic"); };
   const request = () => new NextRequest("https://synthetic.invalid/api/messages/message/media?conversationId=current");
   const get = () => loaded.exports.GET(request(), { params: Promise.resolve({ id: "message" }) });
@@ -44,6 +44,7 @@ test("historical media requires a live same-tenant, contact and channel binding"
     current.contact.companyId = "foreign"; assert.equal((await get()).status, 403); current.contact.companyId = "company";
     revoke = true; assert.equal((await get()).status, 403); revoke = false; current.agentId = "agent";
     revokeSession = true; assert.equal((await get()).status, 403); revokeSession = false; online = true;
+    expired = true; const unavailable = await get(); assert.equal(unavailable.status, 500); assert(!JSON.stringify(await unavailable.json()).includes("synthetic.invalid")); expired = false;
     online = false; assert.equal((await get()).status, 401);
   } finally { globalThis.fetch = original; }
 });

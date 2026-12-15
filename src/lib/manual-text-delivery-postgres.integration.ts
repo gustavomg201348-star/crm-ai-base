@@ -18,10 +18,17 @@ const code = (value: string) => (error: unknown) => error instanceof ManualTextD
 test("durable manual text delivery on real disposable PostgreSQL", { timeout: 120_000 }, async t => {
   let failHistory: string | null = null, failReceipts = false, failReset = false, allWritesAfterDispatch = false;
   let dispatchGate: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | null = null;
+  let finalChannelGate: { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | null = null;
+  let channelGateArmed = false;
   let gateArmed = false;
   db.$use(async (params, next) => {
     if (dispatchGate && params.model === "ManualTextSendIntent" && params.action === "findUniqueOrThrow") {
       gateArmed = true;
+    }
+    if (finalChannelGate && params.model === "ManualTextSendIntent" && params.action === "findUniqueOrThrow") channelGateArmed = true;
+    if (finalChannelGate && channelGateArmed && params.model === "Channel" && params.action === "findFirstOrThrow") {
+      const result = await next(params), gate = finalChannelGate; finalChannelGate = null; channelGateArmed = false;
+      gate.entered.resolve(); await gate.release.promise; return result;
     }
     if (dispatchGate && gateArmed && params.model === "Conversation" && params.action === "findFirst") {
       const result = await next(params), gate = dispatchGate; dispatchGate = null; gateArmed = false;
@@ -52,6 +59,8 @@ test("durable manual text delivery on real disposable PostgreSQL", { timeout: 12
       const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
         status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
       const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const previousBefore = await db.conversation.findUniqueOrThrow({ where: { id: previous.id } });
+      const previousAuthorityBefore = await db.conversationAuthority.findUnique({ where: { conversationId: previous.id } });
       const delivery = createManualTextDelivery(database, async input => { sent++; context = input.contextMessageId ?? undefined; return receipt(); });
       const input = { ...f.input, replyToMessageId: source.id, authorize: async () => true };
       await delivery.send(input); await delivery.send(input);
@@ -59,6 +68,101 @@ test("durable manual text delivery on real disposable PostgreSQL", { timeout: 12
       const message = await db.message.findFirstOrThrow({ where: { conversationId: f.conversation.id, direction: "outbound" } });
       assert.equal(message.replyToMessageId, source.id); assert.equal(message.replyToProviderMessageId, source.providerMessageId);
       assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: previous.id } })).status, "RESOLVED");
+      assert.deepEqual(await db.conversation.findUniqueOrThrow({ where: { id: previous.id } }), previousBefore);
+      assert.deepEqual(await db.conversationAuthority.findUnique({ where: { conversationId: previous.id } }), previousAuthorityBefore);
+    });
+    await t.test("reload preserves authorized historical quote identity outside the loaded page", async () => {
+      const f = await fixture();
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic old quote",
+        createdAt: new Date("2020-01-02T00:00:00Z"), providerMessageId: "synthetic-old-" + randomUUID() } });
+      const delivery = createManualTextDelivery(database, async () => receipt());
+      await delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      const { getMessageHistory } = await import("./message-history.service");
+      const page = await getMessageHistory(db, f.input.session, f.conversation.id, new URLSearchParams({ limit: "1" }));
+      assert.equal(page.messages.length, 1);
+      assert.equal(page.messages[0].replyTo?.id, source.id);
+      assert.equal(page.messages[0].replyTo?.body, "Synthetic old quote");
+    });
+    await t.test("losing expanded history access suppresses the historical quote snapshot", async () => {
+      const f = await fixture();
+      const agent = await db.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic", email: randomUUID() + "@invalid.test", passwordHash: "not-a-login" } });
+      await db.conversation.update({ where: { id: f.conversation.id }, data: { agentId: agent.id } });
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "SYNTHETIC_HISTORY_PRIVATE",
+        createdAt: new Date("2020-01-02T00:00:00Z"), providerMessageId: "synthetic-old-" + randomUUID() } });
+      const delivery = createManualTextDelivery(database, async () => receipt());
+      await delivery.send({ ...f.input, session: agent as SessionUser, replyToMessageId: source.id, authorize: async () => true });
+      await db.conversation.update({ where: { id: f.conversation.id }, data: { agentId: null } });
+      const { getMessageHistory } = await import("./message-history.service");
+      const page = await getMessageHistory(db, agent as SessionUser, f.conversation.id, new URLSearchParams({ limit: "1" }));
+      assert(!JSON.stringify(page).includes("SYNTHETIC_HISTORY_PRIVATE"));
+      assert.equal(page.messages[0].replyTo?.id, null);
+    });
+    await t.test("historical text is not dispatched if the destination changes before final admission", async () => {
+      const f = await fixture(); let sent = 0;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic",
+        providerMessageId: "synthetic-old-" + randomUUID() } });
+      const gate = { entered: deferred(), release: deferred() }; dispatchGate = gate;
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      const pending = delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      await gate.entered.promise;
+      try { await peer.contact.update({ where: { id: f.contact.id }, data: { phone: "5547888888888", normalizedPhone: "5547888888888" } }); }
+      finally { gate.release.resolve(); }
+      await assert.rejects(pending);
+      assert.equal(sent, 0);
+    });
+    await t.test("historical text is not dispatched if the channel changes before final admission", async () => {
+      const f = await fixture(); let sent = 0;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic",
+        providerMessageId: "synthetic-old-" + randomUUID() } });
+      const gate = { entered: deferred(), release: deferred() }; finalChannelGate = gate;
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      const pending = delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      await gate.entered.promise;
+      try { await peer.channel.update({ where: { id: f.channel.id }, data: { phoneNumberId: randomUUID() } }); }
+      finally { gate.release.resolve(); }
+      await assert.rejects(pending);
+      assert.equal(sent, 0);
+    });
+    await t.test("historical text rejects a channel rebound after preparing the intent", async () => {
+      const f = await fixture(); let sent = 0;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic",
+        providerMessageId: "synthetic-old-" + randomUUID() } });
+      const gate = { entered: deferred(), release: deferred() }; dispatchGate = gate;
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      const pending = delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      await gate.entered.promise;
+      try { await peer.channel.update({ where: { id: f.channel.id }, data: { phoneNumberId: randomUUID() } }); }
+      finally { gate.release.resolve(); }
+      await assert.rejects(pending);
+      assert.equal(sent, 0);
+    });
+    await t.test("historical text is not dispatched after authority changes before final admission", async () => {
+      const f = await fixture(); let sent = 0;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic",
+        providerMessageId: "synthetic-old-" + randomUUID() } });
+      const authority = createConversationAuthorityService({ db: peer, provider: "postgresql" });
+      const scope = { companyId: f.company.id, channelId: f.channel.id, conversationId: f.conversation.id, actorUserId: f.user.id };
+      await authority.initialize({ ...scope, state: "HUMAN_QUEUE", logicalKey: randomUUID(), reason: "SYNTHETIC_TEST" });
+      const gate = { entered: deferred(), release: deferred() }; finalChannelGate = gate;
+      const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      const pending = delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      await gate.entered.promise;
+      try { await authority.transition({ ...scope, state: "HUMAN", ownerUserId: f.user.id, expectedGeneration: BigInt(0), logicalKey: randomUUID(), reason: "SYNTHETIC_TEST" }); }
+      finally { gate.release.resolve(); }
+      await assert.rejects(pending);
+      assert.equal(sent, 0);
     });
     await t.test("historical reply cannot dispatch after session revocation", async () => {
       const f = await fixture(); let sent = 0;
@@ -203,6 +307,20 @@ test("durable manual text delivery on real disposable PostgreSQL", { timeout: 12
       try { await assert.rejects(delivery.send(next), code("MESSAGE_ACCEPTED_PENDING")); } finally { failReceipts = false; }
       await delivery.send(next); assert.equal(sent, 2);
       assert.equal(await db.outboundOperation.count({ where: { conversationId: f.conversation.id, status: "SENT" } }), 2);
+    });
+    await t.test("historical reply retains a valid native human dispatch", async () => {
+      const f = await fixture(); await db.conversation.update({ where: { id: f.conversation.id }, data: { agentId: f.user.id } });
+      const flow = await db.chatbotFlow.create({ data: { companyId: f.company.id, name: "Synthetic" } });
+      const version = await db.chatbotFlowVersion.create({ data: { companyId: f.company.id, flowId: flow.id, number: 1, definition: "{}" } });
+      await db.chatbotSession.create({ data: { companyId: f.company.id, channelId: f.channel.id, conversationId: f.conversation.id, contactId: f.contact.id,
+        flowId: flow.id, flowVersionId: version.id, currentStepId: "done", status: "CLOSED", authority: "HUMAN", runtimeActorId: f.user.id, expiresAt: new Date(), endedAt: new Date() } });
+      await createConversationAuthorityService(database).initialize({ companyId: f.company.id, channelId: f.channel.id, conversationId: f.conversation.id,
+        actorUserId: f.user.id, state: "HUMAN", ownerUserId: f.user.id, logicalKey: randomUUID(), reason: "SYNTHETIC_TEST" });
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id, status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      let sent = 0; const delivery = createManualTextDelivery(database, async () => { sent++; return receipt(); });
+      await delivery.send({ ...f.input, replyToMessageId: source.id, authorize: async () => true });
+      assert.equal(sent, 1); assert.equal(await db.outboundOperation.count({ where: { conversationId: f.conversation.id, status: "SENT" } }), 1);
     });
     await t.test("invalid or missing intention fails before any transport", async () => {
       const f = await fixture(); const delivery = createManualTextDelivery(database, async () => { throw Error("MUST_NOT_SEND"); });

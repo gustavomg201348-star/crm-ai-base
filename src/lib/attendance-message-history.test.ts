@@ -133,6 +133,18 @@ test("account, conversation, and A-B-A selection reject stale responses even if 
   assert.equal(store.snapshot().busy, null);
 });
 
+for (const transition of ["transfer", "closure", "unassigned", "logout", "company-switch"]) test(`${transition} discards an in-flight historical response`, async () => {
+  let finish!: (result: HistoryPage<Row>) => void;
+  const store = new AttendanceMessageHistory<Row>(async () => new Promise(resolve => { finish = resolve; }));
+  store.select("company:user:assigned:open", "a");
+  const pending = store.load("initial");
+  store.select(transition, transition === "logout" ? null : "a");
+  finish(page("history", ["stale-private"], { syncCursor: "old" }));
+  await pending;
+  assert.deepEqual(store.snapshot().messages, []);
+  assert.equal(store.snapshot().busy, null);
+});
+
 test("access revoked clears rendered history and server failures remain retryable", async () => {
   const { store, responses, ids, calls } = fixture();
   responses.push(new HistoryRequestError(503));
