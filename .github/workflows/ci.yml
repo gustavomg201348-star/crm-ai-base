@@ -48,6 +48,9 @@ jobs:
       - name: Validate navigation, profile visibility and company AI settings
         run: node --unhandled-rejections=strict --import tsx --test src/lib/sidebar-navigation.test.ts src/lib/company-ai-settings.test.ts src/lib/agenda-policy.test.ts src/lib/sem-margem-return.test.ts src/lib/team-policy.test.ts
 
+      - name: Validate Multicred compact table, field semantics and stale request protection
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/multicred-ui.test.ts
+
       - name: Validate OpenCredit Foundation A unit tests
         run: npx --yes tsx@4.20.6 src/lib/opencredit-webhook.test.ts
 
@@ -367,6 +370,13 @@ jobs:
 
       - name: Apply migration chain to disposable PostgreSQL
         run: npm run prisma:migrate:prod
+
+      - name: Validate Multicred operational pagination and tenant isolation
+        run: |
+          echo 'CREATE DATABASE qevora_multicred_ui_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_multicred_ui_test?schema=public
+          npm run prisma:migrate:prod
+          MULTICRED_UI_POSTGRES_TEST=1 node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/multicred-ui-postgres.integration.ts
 
       - name: Validate passive visual trigger bindings and concurrency
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-trigger-contract.test.ts src/lib/chatbot-generic-commercial-admission.test.ts src/lib/chatbot-trigger-binding.integration.ts
