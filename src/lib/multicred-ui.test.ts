@@ -3,9 +3,14 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MulticredDashboard } from "../app/components/multicred/MulticredDashboard";
 import ts from "typescript";
 import { readMulticredPage, multicredPagination } from "./multicred-pagination";
-import { emptyMulticredMetrics, MulticredPageLoader, readMulticredResponse } from "./multicred-page-loader";
+import {
+  emptyMulticredMetrics,
+  MulticredPageLoader,
+  readMulticredResponse
+} from "./multicred-page-loader";
 import { multicredClientChoices, multicredMoneyInput } from "./multicred-presentation";
 import type { ProposalFilters, ProposalRow } from "./multicred-ui-contract";
 import {
@@ -45,10 +50,18 @@ const payload = () => ({
 });
 
 test("new tenant metrics have no retained values or shared mutable arrays", () => {
-  const previous = emptyMulticredMetrics(); previous.totalProposals = 155;
-  previous.conversionByBank.push({ name: "Synthetic previous tenant", total: 155, paid: 0, rate: 0 });
-  const next = emptyMulticredMetrics(); assert.equal(next.totalProposals, 0);
-  assert.deepEqual(next.conversionByBank, []); assert.notEqual(next.conversionByBank, previous.conversionByBank);
+  const previous = emptyMulticredMetrics();
+  previous.totalProposals = 155;
+  previous.conversionByBank.push({
+    name: "Synthetic previous tenant",
+    total: 155,
+    paid: 0,
+    rate: 0
+  });
+  const next = emptyMulticredMetrics();
+  assert.equal(next.totalProposals, 0);
+  assert.deepEqual(next.conversionByBank, []);
+  assert.notEqual(next.conversionByBank, previous.conversionByBank);
 });
 
 test("pagination is opt-in; accepts only 25/50/100 and bounded positive pages", () => {
@@ -227,6 +240,39 @@ test("network/error/invalid responses preserve caller state; invalidation fences
   assert.equal(await pending, null);
 });
 
+test("dashboard renders only the eight existing indicators, not page counts or invented values", () => {
+  const metrics = {
+    ...emptyMulticredMetrics(),
+    totalProposals: 155,
+    analysisCount: 44,
+    pendingCount: 43,
+    approvedCount: 22,
+    paidCount: 21,
+    commissionForecast: 3952.5,
+    commissionReceived: 1200.29,
+    ticketAverage: 1250.5
+  };
+  const render = (loaded: boolean, loading = false, error = false) =>
+    renderToStaticMarkup(
+      createElement(MulticredDashboard, {
+        metrics,
+        loaded,
+        loading,
+        error,
+        filters: createElement("span", null, "Shared filters")
+      })
+    );
+  const html = render(true);
+  assert.equal((html.match(/<dt /g) ?? []).length, 8);
+  for (const value of [155, 44, 43, 22, 21]) assert(html.includes(`>${value}</dd>`));
+  for (const value of [3952.5, 1200.29, 1250.5])
+    assert(html.includes(value.toLocaleString("pt-BR", { style: "currency", currency: "BRL" })));
+  assert(html.includes("Shared filters"));
+  assert(!render(false).includes(">155</dd>"));
+  assert(render(true, true).includes("Atualizando indicadores"));
+  assert(render(true, false, true).includes("Os indicadores anteriores foram mantidos"));
+});
+
 test("pagination GET remains a read-only route; UI has no privileged database imports", () => {
   const source = readFileSync("src/app/api/proposals/route.ts", "utf8");
   const ast = ts.createSourceFile("route.ts", source, ts.ScriptTarget.Latest, true);
@@ -250,7 +296,12 @@ test("pagination GET remains a read-only route; UI has no privileged database im
     ts.forEachChild(node, walk);
   }
   walk(get);
-  for (const name of ["Multicred", "MulticredFilters", "MulticredProposalTable"]) {
+  for (const name of [
+    "Multicred",
+    "MulticredFilters",
+    "MulticredProposalTable",
+    "MulticredDashboard"
+  ]) {
     const component = readFileSync(`src/app/components/multicred/${name}.tsx`, "utf8");
     assert.doesNotMatch(
       component,

@@ -151,6 +151,20 @@ async function main() {
     for (const query of ["page=0", "page=-1", "page=1.5", "pageSize=1000", "pageSize=0"])
       assert.equal((await GET(req(query))).status, 400);
   });
+  test("existing financial indicators use the full filtered period independently of proposal pagination", async () => {
+    const query = "status=ANALYSIS&bank=Banco%20A&period=custom&from=2026-12-18&to=2026-12-18";
+    const full = await read(query);
+    assert.equal(full.metrics.totalProposals, 66);
+    assert.equal(full.metrics.analysisCount, 66);
+    assert.equal(full.metrics.commissionForecast, 66 * 25.5);
+    for (const page of ["page=1&pageSize=25", "page=2&pageSize=25", "page=1&pageSize=100"]) {
+      const result = await read(`${query}&${page}`);
+      assert.deepEqual(result.metrics, full.metrics);
+    }
+    const otherPeriod = await read("period=custom&from=2026-12-19&to=2026-12-19&page=1&pageSize=25");
+    assert.equal(otherPeriod.metrics.totalProposals, 0);
+    assert.equal(otherPeriod.metrics.commissionForecast, 0);
+  });
   test("name, formatted CPF, contract and combined filters stay in company scope", async () => {
     for (const search of [
       "Cliente UI 131",

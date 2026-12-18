@@ -92,10 +92,43 @@ async function main() {
           return r.top < innerHeight && r.bottom > 0;
         }).length
     );
-    assert(visible >= 9);
+    assert(visible > 11, "More visible rows than Stage 03 at the same 1440x1000 resolution");
+    assert.equal(
+      await page.getByRole("tab", { name: "Propostas", exact: true }).getAttribute("aria-selected"),
+      "true"
+    );
+    assert.equal(await page.locator('dl[aria-label="Indicadores Multicred"]').count(), 0);
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
-    await page.screenshot({ path: path.join(folder, "multicred-after-desktop.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(folder, "multicred-03b-proposals-desktop.png")
+    });
     check("desktop table density and no outer horizontal overflow");
+    await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+    const dashboard = page.getByRole("tabpanel", { name: "Dashboard", exact: true });
+    const indicator = (label) =>
+      dashboard
+        .locator("dl > div")
+        .filter({ has: page.getByText(label, { exact: true }) })
+        .locator("dd");
+    assert.equal(await indicator("Propostas").innerText(), "155");
+    assert.equal(await table.count(), 0);
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(folder, "multicred-03b-dashboard-desktop.png")
+    });
+    await page.getByRole("tab", { name: "Clientes", exact: true }).click();
+    await page.getByRole("heading", { name: "Clientes Multicred", exact: true }).waitFor();
+    assert.equal(await page.locator('dl[aria-label="Indicadores Multicred"]').count(), 0);
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(folder, "multicred-03b-clients-desktop.png")
+    });
+    await page.getByRole("tab", { name: "Propostas", exact: true }).click();
+    await waitRows(25);
+    check(
+      "three tabs, proposals default, indicators exclusively in Dashboard and preserved navigation"
+    );
     await page.evaluate(() =>
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
@@ -120,6 +153,61 @@ async function main() {
     await waitRows(100);
     await page.getByText("1–100 de 155 propostas", { exact: true }).waitFor();
     check("real 25/50/100 server pagination and page reset on size change");
+    await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+    assert.equal(await indicator("Propostas").innerText(), "155");
+    await dashboard.locator("summary").filter({ hasText: "Filtros" }).click();
+    await dashboard.getByLabel("Filtrar status", { exact: true }).selectOption("APPROVED");
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("dl > div")).some(
+        (e) =>
+          e.querySelector("dt")?.textContent === "Propostas" &&
+          e.querySelector("dd")?.textContent === "22"
+      )
+    );
+    const filtered = await list("page=1&pageSize=25&status=APPROVED&period=30d");
+    for (const [label, key] of [
+      ["Comissão prevista", "commissionForecast"],
+      ["Comissão recebida", "commissionReceived"],
+      ["Ticket médio", "ticketAverage"]
+    ])
+      assert.equal(
+        await indicator(label).innerText(),
+        Number(filtered.metrics[key]).toLocaleString("pt-BR", {
+          style: "currency",
+          currency: "BRL"
+        })
+      );
+    await page.getByRole("tab", { name: "Propostas", exact: true }).click();
+    await page.getByText("1–22 de 22 propostas", { exact: true }).waitFor();
+    await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+    await dashboard.locator("summary").filter({ hasText: "Filtros" }).click();
+    await dashboard.getByLabel("Filtrar período", { exact: true }).selectOption("custom");
+    await dashboard.getByLabel("Data inicial", { exact: true }).fill("2000-01-01");
+    await dashboard.getByLabel("Data final", { exact: true }).fill("2000-01-01");
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("dl > div")).some(
+        (e) =>
+          e.querySelector("dt")?.textContent === "Propostas" &&
+          e.querySelector("dd")?.textContent === "0"
+      )
+    );
+    assert.equal(
+      await indicator("Comissão prevista").innerText(),
+      Number(0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" })
+    );
+    await dashboard.getByRole("button", { name: "Limpar filtros", exact: true }).click();
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll("dl > div")).some(
+        (e) =>
+          e.querySelector("dt")?.textContent === "Propostas" &&
+          e.querySelector("dd")?.textContent === "155"
+      )
+    );
+    await page.getByRole("tab", { name: "Propostas", exact: true }).click();
+    await waitRows(100);
+    check(
+      "Dashboard and proposals share filters; all-period totals remain independent of page size"
+    );
     const search = page.getByRole("textbox", { name: "Pesquisar propostas", exact: true });
     await search.fill("MC-2026-0155");
     await waitRows(1);
@@ -181,7 +269,10 @@ async function main() {
     assert(
       await page.getByRole("dialog").evaluate((dialog) => dialog.contains(document.activeElement))
     );
-    await page.screenshot({ path: path.join(folder, "multicred-details-desktop.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(folder, "multicred-03b-details-desktop.png")
+    });
     await page.keyboard.press("Escape");
     await (await menu())
       .getByRole("menuitem", { name: "Histórico de alterações", exact: true })
@@ -260,9 +351,12 @@ async function main() {
       await table.evaluate((e) => (e.parentElement.scrollLeft = 0));
       assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
       await page.screenshot({
+        animations: "disabled",
         path: path.join(
           folder,
-          viewport.width === 390 ? "multicred-after-mobile.png" : "multicred-after-tablet.png"
+          viewport.width === 390
+            ? "multicred-03b-proposals-mobile.png"
+            : "multicred-03b-proposals-tablet.png"
         )
       });
       await table.evaluate((e) => (e.parentElement.scrollLeft = e.parentElement.scrollWidth));
@@ -271,18 +365,38 @@ async function main() {
         await page.getByRole("dialog", { name: "Detalhes da proposta", exact: true }).isVisible()
       );
       await page.keyboard.press("Escape");
+      await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+      assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
+      if (viewport.width === 390)
+        await page.screenshot({
+          animations: "disabled",
+          path: path.join(folder, "multicred-03b-dashboard-mobile.png")
+        });
+      await page.getByRole("tab", { name: "Clientes", exact: true }).click();
+      assert(
+        await page.getByRole("heading", { name: "Clientes Multicred", exact: true }).isVisible()
+      );
+      await page.getByRole("tab", { name: "Propostas", exact: true }).click();
     }
     check("tablet/mobile bounded width, horizontal table navigation and details");
     await page.setViewportSize({ width: 1440, height: 1000 });
     let delayedRoute, delayedResponse;
     let observed;
-    const captured = new Promise(resolve => { observed = resolve; });
-    await context.route("**/api/proposals?**", async route => {
-      if (!delayedRoute && new URL(route.request().url()).searchParams.get("search") === "Cliente Exemplo") {
-        delayedRoute = route; delayedResponse = await route.fetch(); observed();
+    const captured = new Promise((resolve) => {
+      observed = resolve;
+    });
+    await context.route("**/api/proposals?**", async (route) => {
+      if (
+        !delayedRoute &&
+        new URL(route.request().url()).searchParams.get("search") === "Cliente Exemplo"
+      ) {
+        delayedRoute = route;
+        delayedResponse = await route.fetch();
+        observed();
       } else await route.continue();
     });
-    await search.fill("Cliente Exemplo"); await captured;
+    await search.fill("Cliente Exemplo");
+    await captured;
     await page.getByRole("button", { name: "Sair", exact: true }).click();
     await page.getByLabel("E-mail", { exact: true }).fill("multicred-ui-other@invalid.test");
     await page.getByLabel("Senha", { exact: true }).fill(password);
@@ -291,7 +405,7 @@ async function main() {
     await page.getByText("0–0 de 0 propostas", { exact: true }).waitFor();
     await delayedRoute.fulfill({ response: delayedResponse });
     await page.evaluate(() => new Promise(requestAnimationFrame));
-    assert(!await table.getByText("Cliente Exemplo 155", { exact: true }).count());
+    assert(!(await table.getByText("Cliente Exemplo 155", { exact: true }).count()));
     assert(await table.getByText("Nenhuma proposta encontrada.", { exact: true }).isVisible());
     await context.unroute("**/api/proposals?**");
     check("late previous-tenant response cannot restore rows or totals after a real logout/login");
@@ -302,7 +416,7 @@ async function main() {
         result: "PASS",
         checks: checks.length,
         visibleDesktopRows: visible,
-        baselineVisibleRows: 0,
+        baselineVisibleRows: 11,
         requests: "localhost only",
         pageErrors: 0,
         realMessages: 0

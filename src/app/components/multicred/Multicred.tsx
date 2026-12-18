@@ -3,25 +3,12 @@
 import React, { type FormEvent, useEffect, useRef, useState } from "react";
 import { MulticredProposalTable } from "./MulticredProposalTable";
 import { MulticredFilters } from "./MulticredFilters";
+import { MulticredDashboard } from "./MulticredDashboard";
 import { useMulticredDialog } from "./useMulticredDialog";
 import type { MulticredPagination } from "@/lib/multicred-pagination";
 import { multicredClientChoices, multicredMoneyInput } from "@/lib/multicred-presentation";
 import clsx from "clsx";
-import {
-  AlertTriangle,
-  Banknote,
-  Check,
-  CheckCheck,
-  CircleDollarSign,
-  Clock3,
-  Edit3,
-  FileText,
-  Plus,
-  Search,
-  TrendingUp,
-  Trash2,
-  X
-} from "lucide-react";
+import { Check, Edit3, FileText, Plus, Search, Trash2, X } from "lucide-react";
 import { formatRelativeDate } from "@/lib/format-relative-date";
 import {
   type ProposalStatus,
@@ -292,7 +279,7 @@ export function Multicred({
     }>
   ) => Promise<boolean>;
 }) {
-  const [activeTab, setActiveTab] = useState<"proposals" | "clients">("proposals");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "proposals" | "clients">("proposals");
   const [showForm, setShowForm] = useState(false);
   const [proposalStep, setProposalStep] = useState<1 | 2 | 3 | 4>(1);
   const [quickClientOpen, setQuickClientOpen] = useState(false);
@@ -435,48 +422,23 @@ export function Multicred({
   ];
   const productFilters = ["FGTS", "CLT", "INSS", "Portabilidade", "Cartao", "Refin", "Saque"];
   const bankFilters = ["V8", "PAN", "C6", "BMG", "Mercantil", "Facta", "Caixa", "Daycoval"];
-  const stats = [
-    {
-      label: "Propostas",
-      value: String(metrics.totalProposals ?? metrics.count),
-      icon: FileText
-    },
-    {
-      label: "Em análise",
-      value: String(metrics.analysisCount ?? 0),
-      icon: Clock3
-    },
-    {
-      label: "Pendentes",
-      value: String(metrics.pendingCount ?? 0),
-      icon: AlertTriangle
-    },
-    {
-      label: "Aprovadas",
-      value: String(metrics.approvedCount ?? 0),
-      icon: Check
-    },
-    {
-      label: "Pagas",
-      value: String(metrics.paidCount ?? 0),
-      icon: CheckCheck
-    },
-    {
-      label: "Comissão prevista",
-      value: formatCurrency(metrics.commissionForecast),
-      icon: Banknote
-    },
-    {
-      label: "Comissão recebida",
-      value: formatCurrency(metrics.commissionReceived ?? 0),
-      icon: CircleDollarSign
-    },
-    {
-      label: "Ticket médio",
-      value: formatCurrency(metrics.ticketAverage),
-      icon: TrendingUp
-    }
-  ];
+  const filterControls = (
+    <MulticredFilters
+      filters={filters}
+      attendants={attendants}
+      banks={[
+        ...bankFilters,
+        ...products.map((product) => product.bankName),
+        ...metrics.conversionByBank.map((bank) => bank.name)
+      ]}
+      products={[
+        ...productFilters,
+        ...products.map((product) => product.product),
+        ...metrics.conversionByProduct.map((product) => product.name)
+      ]}
+      onChange={onFiltersChange}
+    />
+  );
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -651,52 +613,72 @@ export function Multicred({
 
   return (
     <div className="min-w-0 space-y-3">
-      <div className="flex items-center gap-5 border-b border-slate-200">
-        <button
-          className={clsx(
-            "border-b-2 px-1 py-2.5 text-sm font-semibold transition",
-            activeTab === "proposals"
-              ? "border-brand text-brand"
-              : "border-transparent text-slate-600 hover:text-brand"
-          )}
-          onClick={() => setActiveTab("proposals")}
-          type="button"
-        >
-          Propostas
-        </button>
-        <button
-          className={clsx(
-            "border-b-2 px-1 py-2.5 text-sm font-semibold transition",
-            activeTab === "clients"
-              ? "border-brand text-brand"
-              : "border-transparent text-slate-600 hover:text-brand"
-          )}
-          onClick={() => setActiveTab("clients")}
-          type="button"
-        >
-          Clientes
-        </button>
-      </div>
-      <div className="grid grid-cols-4 divide-x divide-slate-200 border-b border-slate-200 bg-white py-2 xl:grid-cols-8">
-        {stats.map((stat, index) => (
-          <div
-            key={stat.label}
-            className={clsx("min-w-0 px-3 py-1", index >= 4 && "col-span-2 sm:col-span-1")}
+      <div
+        role="tablist"
+        aria-label="Multicred"
+        className="flex items-center gap-5 border-b border-slate-200"
+      >
+        {(
+          [
+            { id: "dashboard", label: "Dashboard" },
+            { id: "proposals", label: "Propostas" },
+            { id: "clients", label: "Clientes" }
+          ] as const
+        ).map((tab, index, tabs) => (
+          <button
+            key={tab.id}
+            id={`multicred-${tab.id}-tab`}
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            aria-controls={`multicred-${tab.id}-panel`}
+            tabIndex={activeTab === tab.id ? 0 : -1}
+            className={clsx(
+              "border-b-2 px-1 py-2.5 text-sm font-semibold transition",
+              activeTab === tab.id
+                ? "border-brand text-brand"
+                : "border-transparent text-slate-600 hover:text-brand"
+            )}
+            onClick={() => setActiveTab(tab.id)}
+            type="button"
+            onKeyDown={(event) => {
+              const next =
+                event.key === "ArrowRight"
+                  ? (index + 1) % tabs.length
+                  : event.key === "ArrowLeft"
+                    ? (index + tabs.length - 1) % tabs.length
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? tabs.length - 1
+                        : null;
+              if (next === null) return;
+              event.preventDefault();
+              setActiveTab(tabs[next].id);
+              event.currentTarget.parentElement
+                ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                [next]?.focus();
+            }}
           >
-            <p className="truncate text-[11px] text-slate-500" title={stat.label}>
-              {stat.label}
-            </p>
-            <strong
-              className="mt-0.5 block truncate text-sm font-semibold tabular-nums text-slate-800"
-              title={dataLoaded ? stat.value : ""}
-            >
-              {dataLoaded ? stat.value : "—"}
-            </strong>
-          </div>
+            {tab.label}
+          </button>
         ))}
       </div>
+      {activeTab === "dashboard" && (
+        <MulticredDashboard
+          metrics={metrics}
+          loaded={dataLoaded}
+          loading={loading}
+          error={pageError}
+          filters={filterControls}
+        />
+      )}
       {activeTab === "clients" && (
-        <section className="rounded border border-line bg-white p-5 shadow-soft">
+        <section
+          role="tabpanel"
+          id="multicred-clients-panel"
+          aria-labelledby="multicred-clients-tab"
+          className="rounded border border-line bg-white p-5 shadow-soft"
+        >
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div>
               <h3 className="text-lg font-bold">Clientes Multicred</h3>
@@ -1026,12 +1008,21 @@ export function Multicred({
         </section>
       )}
       {activeTab === "proposals" && (
-        <section className="min-w-0">
+        <section
+          role="tabpanel"
+          id="multicred-proposals-panel"
+          aria-labelledby="multicred-proposals-tab"
+          className="min-w-0"
+        >
           <div className="flex items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold">Propostas</h3>
               <p className="text-xs text-slate-500">
-              {loading || (!dataLoaded && !pageError) ? "Carregando propostas..." : dataLoaded ? `${metrics.count} proposta(s) ativa(s)` : "Consulta indisponível"}
+                {loading || (!dataLoaded && !pageError)
+                  ? "Carregando propostas..."
+                  : dataLoaded
+                    ? `${metrics.count} proposta(s) ativa(s)`
+                    : "Consulta indisponível"}
               </p>
             </div>
             <button
@@ -1513,21 +1504,7 @@ export function Multicred({
             </div>
           )}
 
-          <MulticredFilters
-            filters={filters}
-            attendants={attendants}
-            banks={[
-              ...bankFilters,
-              ...products.map((product) => product.bankName),
-              ...metrics.conversionByBank.map((bank) => bank.name)
-            ]}
-            products={[
-              ...productFilters,
-              ...products.map((product) => product.product),
-              ...metrics.conversionByProduct.map((product) => product.name)
-            ]}
-            onChange={onFiltersChange}
-          />
+          {filterControls}
 
           {editingProposalId && (
             <div
@@ -1705,7 +1682,7 @@ export function Multicred({
           )}
 
           <MulticredProposalTable
-          loaded={dataLoaded}
+            loaded={dataLoaded}
             proposals={proposals}
             loading={loading}
             error={pageError}

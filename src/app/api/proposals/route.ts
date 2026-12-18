@@ -77,8 +77,11 @@ function parsePeriodRange(period?: string | null, from?: string | null, to?: str
   }
 
   if (period === "custom") {
-    const fromDate = from ? new Date(from) : null;
-    const toDate = to ? new Date(to) : null;
+    // Date inputs represent local calendar days, not UTC instants.
+    const calendarDate = (value: string) =>
+      new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    const fromDate = from ? calendarDate(from) : null;
+    const toDate = to ? calendarDate(to) : null;
     return {
       ...(fromDate && !Number.isNaN(fromDate.getTime()) ? { gte: startOfDay(fromDate) } : {}),
       ...(toDate && !Number.isNaN(toDate.getTime()) ? { lte: endOfDay(toDate) } : {})
