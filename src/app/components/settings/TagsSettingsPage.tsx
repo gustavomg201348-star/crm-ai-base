@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import clsx from "clsx";
 import { Tags, Plus, Edit3, Trash2, X, Check, Loader2 } from "lucide-react";
+import { TagContactExport } from "./TagContactExport";
 import type { SettingsTagRow } from "./settings-types";
 const tagColorPalette = [
   { label: "Fechado", color: "#16a34a", textColor: "#ffffff" },
@@ -33,6 +34,8 @@ function emptyTagForm(): TagFormState {
 
 export function TagsSettingsPage({
   tags,
+  canExport,
+  onRefreshTags,
   loading,
   onCreateTag,
   onUpdateTag,
@@ -43,6 +46,8 @@ export function TagsSettingsPage({
   renderTag: (tag: SettingsTagRow) => React.ReactNode;
   formatDate: (date: string) => string;
   tags: SettingsTagRow[];
+  canExport: boolean;
+  onRefreshTags: () => Promise<void>;
   loading: boolean;
   onCreateTag: (payload: {
     name: string;
@@ -111,6 +116,8 @@ export function TagsSettingsPage({
             passo.
           </p>
         </div>
+        <div className="flex flex-wrap gap-2">
+        {canExport && <TagContactExport tags={tags} loading={loading} onRefresh={onRefreshTags} />}
         <button
           className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-brand px-4 text-sm font-semibold text-white shadow-soft hover:bg-blue-700"
           onClick={() => {
@@ -122,6 +129,7 @@ export function TagsSettingsPage({
           <Plus className="h-4 w-4" />
           Nova tag
         </button>
+        </div>
       </div>
 
       <div className="grid gap-3 md:grid-cols-3">
