@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
         !["count", "export"].includes(body.mode)) {
       return NextResponse.json({ error: "Selecione pelo menos uma tag válida." }, { status: 400, headers });
     }
-    const tagIds = [...new Set<string>(body.tagIds)];
+    const tagIds = Array.from(new Set<string>(body.tagIds));
     const companyId = session.companyId;
     const where = taggedContactsWhere(companyId, tagIds);
 

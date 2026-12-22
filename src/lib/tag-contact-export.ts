@@ -45,7 +45,7 @@ export function createTagContactWorkbook(contacts: TaggedContact[]): Uint8Array 
   const workbook = XLSX.utils.book_new();
   const rows = contacts.map((contact) => {
     const tags = [...contact.tags, ...contact.conversations.flatMap((conversation) => conversation.tags)];
-    const names = [...new Map(tags.map(({ tag }) => [tag.id, tag.name])).values()].sort((a, b) => a.localeCompare(b, "pt-BR"));
+    const names = Array.from(new Map(tags.map(({ tag }) => [tag.id, tag.name])).values()).sort((a, b) => a.localeCompare(b, "pt-BR"));
     return [contact.name, contact.cpf ?? "", exportContactPhone(contact.phone), names.join(" | ")];
   });
   const maxRows = 1_048_575;
