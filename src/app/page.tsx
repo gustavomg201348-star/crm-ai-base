@@ -1,5 +1,8 @@
 "use client";
 
+import { MulticredContactPicker } from "@/app/components/multicred/MulticredContactPicker";
+import { proposalClientIdentity } from "@/lib/multicred-form-identity";
+
 import { AttendanceMutationClient, applyMutationMetadata, isMutationSnapshot, isStaleMutationSnapshot } from "@/lib/attendance-mutation-client";
 
 import {
@@ -4020,22 +4023,26 @@ export default function Home() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
+    }).catch(() => null);
 
-    if (!response.ok) {
-      const data = (await response.json().catch(() => null)) as
+    if (!response?.ok) {
+      const data = (await response?.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel criar proposta.");
-      return;
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar proposta.");
+      return false;
     }
 
-    const data = (await response.json()) as { proposal: ProposalRow };
-    setProposals((current) => [data.proposal, ...current]);
-    await loadProposals(proposalFilters);
-    void loadDashboard(dashboardFilters);
-    await loadKanban();
-    void loadContacts(contactFilters);
+    const data = (await response.json().catch(() => null)) as { proposal?: ProposalRow } | null;
+    if (!data?.proposal?.id) { setAppError("Nao foi possivel confirmar a proposta."); return false; }
+    const created = data.proposal;
+    setProposals((current) => [created, ...current]);
+    setAppError("");
+    void loadProposals(proposalFilters).catch(() => {});
+    void loadDashboard(dashboardFilters).catch(() => {});
+    void loadKanban().catch(() => {});
+    void loadContacts(contactFilters).catch(() => {});
+    return true;
   }
 
   async function handleUpdateProposal(
@@ -4064,22 +4071,26 @@ export default function Home() {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
-    });
+    }).catch(() => null);
 
-    if (!response.ok) {
-      const data = (await response.json().catch(() => null)) as
+    if (!response?.ok) {
+      const data = (await response?.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel atualizar proposta.");
-      return;
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar proposta.");
+      return false;
     }
 
-    const data = (await response.json()) as { proposal: ProposalRow };
+    const data = (await response.json().catch(() => null)) as { proposal?: ProposalRow } | null;
+    if (data?.proposal?.id !== id) { setAppError("Nao foi possivel confirmar a proposta."); return false; }
+    const updated = data.proposal;
     setProposals((current) =>
-      current.map((proposal) => (proposal.id === id ? data.proposal : proposal))
+      current.map((proposal) => (proposal.id === id ? updated : proposal))
     );
-    void loadProposals(proposalFilters);
-    void loadDashboard(dashboardFilters);
+    setAppError("");
+    void loadProposals(proposalFilters).catch(() => {});
+    void loadDashboard(dashboardFilters).catch(() => {});
+    return true;
   }
 
   async function handleDeleteProposal(id: string) {
@@ -4111,7 +4122,7 @@ export default function Home() {
       | null;
 
     if (!response.ok || !data?.client) {
-      setAppError(data?.error ?? "Nao foi possivel criar cliente Multicred.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar cliente Multicred.");
       return null;
     }
 
@@ -4132,7 +4143,7 @@ export default function Home() {
       | null;
 
     if (!response.ok || !data?.client) {
-      setAppError(data?.error ?? "Nao foi possivel atualizar cliente Multicred.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar cliente Multicred.");
       return null;
     }
 
@@ -11202,7 +11213,7 @@ function Multicred({
   onClientSearchChange: (search: string) => void;
   onCreateClient: (payload: MulticredClientForm) => Promise<MulticredClientRow | null>;
   onCreateProduct: (payload: MulticredProductForm) => Promise<MulticredProductShortcut | null>;
-  onCreateProposal: (payload: MulticredProposalPayload) => Promise<void>;
+  onCreateProposal: (payload: MulticredProposalPayload) => Promise<boolean>;
   onDeleteProposal: (id: string) => Promise<void>;
   onFiltersChange: (filters: ProposalFilters) => void;
   onLoadClientDetail: (id: string) => Promise<MulticredClientRow | null>;
@@ -11233,12 +11244,14 @@ function Multicred({
       notes: string;
       status: ProposalStatus;
     }>
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }) {
   const [activeTab, setActiveTab] = useState<"proposals" | "clients">("proposals");
   const [showForm, setShowForm] = useState(false);
   const [proposalStep, setProposalStep] = useState<1 | 2 | 3 | 4>(1);
   const [quickClientOpen, setQuickClientOpen] = useState(false);
+  const [proposalSubmitError, setProposalSubmitError] = useState("");
+  const [clientSubmitError, setClientSubmitError] = useState("");
   const [selectedProposal, setSelectedProposal] = useState<ProposalRow | null>(null);
   const [showProductForm, setShowProductForm] = useState(false);
   const [showClientForm, setShowClientForm] = useState(false);
@@ -11400,12 +11413,14 @@ function Multicred({
     event.preventDefault();
     if (!selectedContactId && !form.multicredClientId) return;
 
-    await onCreateProposal({
+    setProposalSubmitError("");
+    const saved = await onCreateProposal({
       ...form,
       contactId: selectedContactId || undefined,
       amount: form.releasedAmount || form.amount || form.financedAmount,
       commission: form.commission || "0"
     });
+    if (!saved) { setProposalSubmitError("Não foi possível confirmar a proposta. Os dados foram mantidos."); return; }
     setForm((current) => ({
       ...current,
       proposalNumber: "",
@@ -11427,6 +11442,7 @@ function Multicred({
   }
 
   function startEdit(proposal: ProposalRow) {
+    setProposalSubmitError("");
     setEditingProposalId(proposal.id);
     setEditForm({
       multicredClientId: proposal.multicredClientId ?? "",
@@ -11453,7 +11469,10 @@ function Multicred({
     event.preventDefault();
     if (!editingProposalId) return;
 
-    await onUpdateProposal(editingProposalId, editForm);
+    setProposalSubmitError("");
+    if (!(await onUpdateProposal(editingProposalId, editForm))) {
+      setProposalSubmitError("Não foi possível confirmar a alteração. Os dados foram mantidos."); return;
+    }
     setEditingProposalId(null);
   }
 
@@ -11462,6 +11481,8 @@ function Multicred({
   }
 
   function startNewClient() {
+    setQuickClientOpen(false);
+    setClientSubmitError("");
     setEditingClientId(null);
     setClientForm(createEmptyMulticredClientForm());
     setClientFormTab("personal");
@@ -11469,6 +11490,8 @@ function Multicred({
   }
 
   function startEditClient(client: MulticredClientRow) {
+    setQuickClientOpen(false);
+    setClientSubmitError("");
     setEditingClientId(client.id);
     setClientForm(multicredClientToForm(client));
     setClientFormTab("personal");
@@ -11477,12 +11500,13 @@ function Multicred({
 
   async function handleClientSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setClientSubmitError("");
 
     const saved = editingClientId
       ? await onUpdateClient(editingClientId, clientForm)
       : await onCreateClient(clientForm);
 
-    if (!saved) return;
+    if (!saved) { setClientSubmitError("Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."); return; }
 
     setShowClientForm(false);
     setEditingClientId(null);
@@ -11492,13 +11516,13 @@ function Multicred({
   }
 
   async function handleQuickClientSubmit() {
+    setClientSubmitError("");
     const saved = await onCreateClient(clientForm);
-    if (!saved) return;
+    if (!saved) { setClientSubmitError("Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."); return; }
 
     setForm((current) => ({
       ...current,
-      multicredClientId: saved.id,
-      contactId: saved.contactId ?? current.contactId
+      ...proposalClientIdentity(saved)
     }));
     setClientForm(createEmptyMulticredClientForm());
     setQuickClientOpen(false);
@@ -11612,6 +11636,7 @@ function Multicred({
 
           {showClientForm && (
             <form
+              aria-label="Cadastro completo Multicred"
               className="mt-5 rounded border border-line bg-slate-50 p-4"
               onSubmit={handleClientSubmit}
             >
@@ -11620,6 +11645,7 @@ function Multicred({
                   <p className="text-sm font-bold">
                     {editingClientId ? "Editar cliente" : "Novo cliente"}
                   </p>
+                  {clientSubmitError && <p role="alert" className="text-sm text-rose-700">{clientSubmitError}</p>}
                   <p className="text-xs text-slate-500">
                     Preencha os dados por etapa para manter o cadastro organizado.
                   </p>
@@ -11655,6 +11681,12 @@ function Multicred({
                 ))}
               </div>
 
+              <MulticredContactPicker
+                key={editingClientId ?? "new-client"}
+                value={clientForm.contactId}
+                onChange={(contactId) => updateClientForm("contactId", contactId)}
+                initialContact={clients.find(client => client.id === editingClientId)?.contact ?? contacts.find(contact => contact.id === clientForm.contactId)}
+              />
               <div className="mt-4 grid gap-3 md:grid-cols-3">
                 {clientFormTab === "personal" && (
                   <>
@@ -12062,6 +12094,7 @@ function Multicred({
         {showForm && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4">
             <form
+              aria-label="Nova proposta Multicred"
               className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl"
               onSubmit={handleSubmit}
             >
@@ -12071,6 +12104,7 @@ function Multicred({
                     Multicred
                   </p>
                   <h3 className="text-xl font-bold">Nova proposta</h3>
+                  {proposalSubmitError && <p role="alert" className="text-sm text-rose-700">{proposalSubmitError}</p>}
                   <p className="text-sm text-slate-500">
                     Cadastre a proposta em etapas e vincule ao cliente Multicred.
                   </p>
@@ -12117,6 +12151,9 @@ function Multicred({
                       <button
                         className="h-10 rounded border border-line px-3 text-sm font-semibold hover:bg-slate-50"
                         onClick={() => {
+                          setEditingClientId(null);
+                          setShowClientForm(false);
+                          setClientSubmitError("");
                           setClientForm(createEmptyMulticredClientForm());
                           setQuickClientOpen((current) => !current);
                         }}
@@ -12137,8 +12174,9 @@ function Multicred({
                     </label>
 
                     {quickClientOpen && (
-                      <div className="rounded border border-blue-100 bg-blue-50 p-4">
+                      <div role="group" aria-label="Cadastro rápido Multicred" className="rounded border border-blue-100 bg-blue-50 p-4">
                         <p className="text-sm font-bold">Cadastro rapido</p>
+                        {clientSubmitError && <p role="alert" className="mt-2 text-sm text-rose-700">{clientSubmitError}</p>}
                         <div className="mt-3 grid gap-3 md:grid-cols-3">
                           <ContactInput
                             placeholder="Nome"
@@ -12159,6 +12197,8 @@ function Multicred({
                             onChange={(value) => updateClientForm("whatsapp", value)}
                           />
                         </div>
+                        <MulticredContactPicker value={clientForm.contactId}
+                          onChange={(contactId) => updateClientForm("contactId", contactId)} />
                         <button
                           className="mt-3 h-10 rounded bg-brand px-4 text-sm font-semibold text-white"
                           onClick={() => void handleQuickClientSubmit()}
@@ -12182,8 +12222,7 @@ function Multicred({
                           onClick={() =>
                             setForm((current) => ({
                               ...current,
-                              multicredClientId: client.id,
-                              contactId: client.contactId ?? current.contactId
+                              ...proposalClientIdentity(client)
                             }))
                           }
                           type="button"
@@ -12556,11 +12595,13 @@ function Multicred({
 
         {editingProposalId && (
           <form
+            aria-label="Editar proposta Multicred"
             className="mt-5 grid gap-3 rounded border border-brand bg-teal-50 p-4 md:grid-cols-3"
             onSubmit={handleEditSubmit}
           >
             <div className="md:col-span-3">
               <p className="text-sm font-semibold text-brand">Editando proposta</p>
+              {proposalSubmitError && <p role="alert" className="text-sm text-rose-700">{proposalSubmitError}</p>}
               <p className="text-xs text-slate-600">
                 Ajuste banco, produto, valores ou status e salve a alteracao.
               </p>
@@ -12607,13 +12648,15 @@ function Multicred({
               }
             />
             <ContactInput
-              placeholder="Valor liberado"
+              placeholder="Valor da operacao"
               required
               value={editForm.amount}
               onChange={(value) =>
                 setEditForm((current) => ({ ...current, amount: value }))
               }
             />
+            <ContactInput placeholder="Valor liberado" value={editForm.releasedAmount}
+              onChange={(value) => setEditForm((current) => ({ ...current, releasedAmount: value }))} />
             <ContactInput
               placeholder="Comissao"
               required
