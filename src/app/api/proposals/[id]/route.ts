@@ -6,6 +6,7 @@ import { requireCompanyAdmin } from "@/lib/permissions";
 import { isPrismaKnownRequestError } from "@/lib/prisma-errors";
 import { isProposalStatus, mapProposal, proposalInclude } from "@/lib/proposals";
 import { safeLogError } from "@/lib/safe-logger";
+import { parseMulticredCivilDate } from "@/lib/multicred-civil-date";
 import { assertProposalIdentityHistory, isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 
 function readString(value: unknown) {
@@ -50,6 +51,8 @@ export async function PATCH(
           proposalNumber?: string;
           contractNumber?: string;
           amount?: string | number;
+          grossAmount?: string | number | null;
+          endorsementDate?: string | null;
           financedAmount?: string | number;
           releasedAmount?: string | number;
           installmentAmount?: string | number;
@@ -68,6 +71,10 @@ export async function PATCH(
     }
 
     const amount = toMoney(body?.amount);
+    const grossAmount = body.grossAmount === null || body.grossAmount === "" ? null : toMoney(body.grossAmount);
+    let endorsementDate: string | null | undefined;
+    try { endorsementDate = parseMulticredCivilDate(body.endorsementDate); }
+    catch { return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 }); }
     const financedAmount = toMoney(body?.financedAmount);
     const releasedAmount = toMoney(body?.releasedAmount);
     const installmentAmount = toMoney(body?.installmentAmount);
@@ -77,6 +84,7 @@ export async function PATCH(
 
     if (
       amount === null ||
+      (grossAmount === null && body.grossAmount !== null && body.grossAmount !== "") ||
       financedAmount === null ||
       releasedAmount === null ||
       installmentAmount === null ||
@@ -156,6 +164,8 @@ export async function PATCH(
             ? { contractNumber: readOptionalString(body.contractNumber) }
             : {}),
           ...(amount !== undefined ? { amount } : {}),
+          ...(grossAmount !== undefined ? { grossAmount } : {}),
+          ...(endorsementDate !== undefined ? { endorsementDate } : {}),
           ...(financedAmount !== undefined ? { financedAmount } : {}),
           ...(releasedAmount !== undefined ? { releasedAmount } : {}),
           ...(installmentAmount !== undefined ? { installmentAmount } : {}),
@@ -170,7 +180,7 @@ export async function PATCH(
 
       const historyEvents = [];
 
-      const financialFields = ["amount", "financedAmount", "releasedAmount", "installmentAmount", "commission", "commissionReceived", "term"] as const;
+      const financialFields = ["amount", "grossAmount", "financedAmount", "releasedAmount", "installmentAmount", "commission", "commissionReceived", "term"] as const;
       const changes = Object.fromEntries(financialFields.flatMap((field) => {
         const before = current[field]?.toString() ?? null;
         const after = updated[field]?.toString() ?? null;
@@ -179,6 +189,11 @@ export async function PATCH(
       if (Object.keys(changes).length) historyEvents.push({
         companyId: session.companyId, proposalId: id, userId: session.id,
         action: "FINANCIAL_CHANGED", title: "Valores financeiros alterados", detail: JSON.stringify(changes)
+      });
+      if (current.endorsementDate !== updated.endorsementDate) historyEvents.push({
+        companyId: session.companyId, proposalId: id, userId: session.id,
+        action: "ENDORSEMENT_DATE_CHANGED", title: "Data de averbação alterada",
+        detail: JSON.stringify({ before: current.endorsementDate, after: updated.endorsementDate })
       });
       if (current.multicredClientId !== updated.multicredClientId) historyEvents.push({
         companyId: session.companyId, proposalId: id, userId: session.id,

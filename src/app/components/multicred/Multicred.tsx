@@ -6,9 +6,10 @@ import { MulticredFilters } from "./MulticredFilters";
 import { MulticredDashboard } from "./MulticredDashboard";
 import { MulticredContactPicker } from "./MulticredContactPicker";
 import { proposalClientIdentity } from "@/lib/multicred-form-identity";
+import { formatMulticredCivilDate } from "@/lib/multicred-civil-date";
 import { useMulticredDialog } from "./useMulticredDialog";
 import type { MulticredPagination } from "@/lib/multicred-pagination";
-import { multicredClientChoices, multicredMoneyInput } from "@/lib/multicred-presentation";
+import { formatMulticredGrossAmount, multicredClientChoices, multicredMoneyInput } from "@/lib/multicred-presentation";
 import clsx from "clsx";
 import { Check, Edit3, FileText, Plus, Search, Trash2, X } from "lucide-react";
 import { formatRelativeDate } from "@/lib/format-relative-date";
@@ -275,6 +276,8 @@ export function Multicred({
       proposalNumber: string;
       contractNumber: string;
       amount: string;
+      grossAmount: string | null;
+      endorsementDate: string | null;
       financedAmount: string;
       releasedAmount: string;
       installmentAmount: string;
@@ -289,6 +292,9 @@ export function Multicred({
   const [activeTab, setActiveTab] = useState<"dashboard" | "proposals" | "clients">("proposals");
   const [showForm, setShowForm] = useState(false);
   const [proposalStep, setProposalStep] = useState<1 | 2 | 3 | 4>(1);
+  const [endorsementProposal, setEndorsementProposal] = useState<ProposalRow | null>(null);
+  const [endorsementDate, setEndorsementDate] = useState("");
+  const [endorsementError, setEndorsementError] = useState("");
   const [quickClientOpen, setQuickClientOpen] = useState(false);
   const [clientSubmitError, setClientSubmitError] = useState("");
   const [selectedProposal, setSelectedProposal] = useState<ProposalRow | null>(null);
@@ -309,6 +315,7 @@ export function Multicred({
         setSelectedProposal(null);
         setEditingProposalId(null);
         setShowForm(false);
+        setEndorsementProposal(null);
       }
     };
     document.addEventListener("keydown", close);
@@ -340,6 +347,7 @@ export function Multicred({
           ? `view:${selectedProposal.id}`
           : null
   );
+  const endorsementDialogRef = useMulticredDialog(endorsementProposal?.id ?? null);
   const [form, setForm] = useState({
     contactId: "",
     multicredClientId: "",
@@ -350,6 +358,8 @@ export function Multicred({
     proposalNumber: "",
     contractNumber: "",
     amount: "",
+    grossAmount: "",
+    endorsementDate: "",
     financedAmount: "",
     releasedAmount: "",
     installmentAmount: "",
@@ -369,6 +379,8 @@ export function Multicred({
     proposalNumber: "",
     contractNumber: "",
     amount: "",
+    grossAmount: "",
+    endorsementDate: "",
     financedAmount: "",
     releasedAmount: "",
     installmentAmount: "",
@@ -476,6 +488,8 @@ export function Multicred({
         proposalNumber: "",
         contractNumber: "",
         amount: "",
+        grossAmount: "",
+        endorsementDate: "",
         financedAmount: "",
         releasedAmount: "",
         installmentAmount: "",
@@ -507,6 +521,8 @@ export function Multicred({
       proposalNumber: proposal.proposalNumber ?? "",
       contractNumber: proposal.contractNumber ?? "",
       amount: multicredMoneyInput(proposal.amount),
+      grossAmount: multicredMoneyInput(proposal.grossAmount),
+      endorsementDate: proposal.endorsementDate ?? "",
       financedAmount: multicredMoneyInput(proposal.financedAmount),
       releasedAmount: multicredMoneyInput(proposal.releasedAmount),
       installmentAmount: multicredMoneyInput(proposal.installmentAmount),
@@ -541,6 +557,26 @@ export function Multicred({
 
   function updateClientForm(field: keyof MulticredClientForm, value: string) {
     setClientForm((current) => ({ ...current, [field]: value }));
+  }
+
+  async function handleEndorsementSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!endorsementProposal || proposalSavingRef.current) return;
+    proposalSavingRef.current = true;
+    setProposalSaving(true);
+    setEndorsementError("");
+    try {
+      if (!(await onUpdateProposal(endorsementProposal.id, { endorsementDate: endorsementDate || null }))) {
+        setEndorsementError("Não foi possível confirmar a alteração da averbação.");
+        return;
+      }
+      setEndorsementProposal(null);
+    } catch {
+      setEndorsementError("Não foi possível confirmar a alteração da averbação.");
+    } finally {
+      proposalSavingRef.current = false;
+      setProposalSaving(false);
+    }
   }
 
   function startNewClient() {
@@ -1424,6 +1460,19 @@ export function Multicred({
                   {proposalStep === 4 && (
                     <div className="grid gap-3 md:grid-cols-3">
                       <ContactInput
+                        placeholder="Valor bruto"
+                        inputMode="decimal"
+                        value={form.grossAmount}
+                        onChange={(value) => setForm((current) => ({ ...current, grossAmount: value }))}
+                      />
+                      <label className="grid gap-1 text-xs text-slate-500">
+                        Data de averbação
+                        <input className="h-10 min-w-0 rounded border border-line px-3 text-sm" type="date"
+                          min="0001-01-01" max="9999-12-31" aria-label="Data de averbação"
+                          value={form.endorsementDate}
+                          onChange={(event) => setForm((current) => ({ ...current, endorsementDate: event.target.value }))} />
+                      </label>
+                      <ContactInput
                         placeholder="Operacao"
                         value={form.operation}
                         onChange={(value) =>
@@ -1637,6 +1686,16 @@ export function Multicred({
                   value={editForm.amount}
                   onChange={(value) => setEditForm((current) => ({ ...current, amount: value }))}
                 />
+                <ContactInput placeholder="Valor bruto" inputMode="decimal"
+                  value={editForm.grossAmount}
+                  onChange={(value) => setEditForm((current) => ({ ...current, grossAmount: value }))} />
+                <label className="grid gap-1 text-xs text-slate-500">
+                  Data de averbação
+                  <input className="h-10 min-w-0 rounded border border-line px-3 text-sm" type="date"
+                    min="0001-01-01" max="9999-12-31" aria-label="Data de averbação"
+                    value={editForm.endorsementDate}
+                    onChange={(event) => setEditForm((current) => ({ ...current, endorsementDate: event.target.value }))} />
+                </label>
                 <ContactInput
                   placeholder="Valor financiado"
                   aria-label="Valor financiado"
@@ -1764,6 +1823,11 @@ export function Multicred({
               setSelectedProposal(null);
               startEdit(proposal);
             }}
+            onEndorsement={(proposal) => {
+              setEndorsementError("");
+              setEndorsementDate(proposal.endorsementDate ?? "");
+              setEndorsementProposal(proposal);
+            }}
             onUpdate={onUpdateProposal}
             onDelete={(proposal) => {
               if (window.confirm("Remover esta proposta da esteira?"))
@@ -1771,6 +1835,30 @@ export function Multicred({
             }}
           />
         </section>
+      )}
+      {endorsementProposal && (
+        <div ref={endorsementDialogRef} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4">
+          <form role="dialog" aria-modal="true" aria-label="Alterar data de averbação"
+            className="w-full max-w-md space-y-4 rounded-lg border border-line bg-white p-5 shadow-xl"
+            onSubmit={handleEndorsementSubmit}>
+            <h3 className="text-lg font-bold">Data de averbação</h3>
+            <label className="grid gap-1 text-sm">
+              Data de averbação
+              <input aria-label="Data de averbação" type="date" min="0001-01-01" max="9999-12-31"
+                className="h-10 min-w-0 rounded border border-line px-3"
+                value={endorsementDate} onChange={(event) => setEndorsementDate(event.target.value)} />
+            </label>
+            {endorsementError && <p role="alert" className="text-sm text-rose-700">{endorsementError}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="rounded border border-line px-3 py-2 text-sm"
+                disabled={proposalSaving} onClick={() => setEndorsementProposal(null)}>Cancelar</button>
+              <button type="button" className="rounded border border-line px-3 py-2 text-sm"
+                disabled={proposalSaving || !endorsementDate} onClick={() => setEndorsementDate("")}>Limpar data</button>
+              <button type="submit" className="rounded bg-brand px-3 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                disabled={proposalSaving}>Salvar data</button>
+            </div>
+          </form>
+        </div>
       )}
       {selectedProposal && (
         <div
@@ -1817,6 +1905,14 @@ export function Multicred({
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
               <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded border border-line p-4">
+                  <p className="text-xs uppercase text-slate-500">Valor bruto</p>
+                  <p className="mt-1 font-bold">{formatMulticredGrossAmount(selectedProposal.grossAmount)}</p>
+                </div>
+                <div className="rounded border border-line p-4">
+                  <p className="text-xs uppercase text-slate-500">Data de averbação</p>
+                  <p className="mt-1 font-bold">{formatMulticredCivilDate(selectedProposal.endorsementDate)}</p>
+                </div>
                 <div className="rounded border border-line p-4">
                   <p className="text-xs uppercase text-slate-500">Produto</p>
                   <p className="mt-1 font-bold">{selectedProposal.product}</p>

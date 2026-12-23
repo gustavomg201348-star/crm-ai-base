@@ -72,6 +72,8 @@ export function mapProposal(proposal: ProposalWithRelations) {
     proposalNumber: proposal.proposalNumber,
     contractNumber: proposal.contractNumber,
     amount: proposal.amount.toString(),
+    grossAmount: proposal.grossAmount?.toString() ?? null,
+    endorsementDate: proposal.endorsementDate,
     financedAmount: proposal.financedAmount?.toString() ?? null,
     releasedAmount: proposal.releasedAmount?.toString() ?? null,
     installmentAmount: proposal.installmentAmount?.toString() ?? null,

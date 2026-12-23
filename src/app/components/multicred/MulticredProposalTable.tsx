@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
+  CalendarDays,
   Copy,
   Edit3,
   Eye,
@@ -18,13 +19,15 @@ import {
   type ProposalStatus
 } from "@/lib/multicred-ui-contract";
 import type { MulticredPagination } from "@/lib/multicred-pagination";
+import { formatMulticredCivilDate } from "@/lib/multicred-civil-date";
+import { formatMulticredGrossAmount } from "@/lib/multicred-presentation";
 
 export function proposalDisplayValues(proposal: ProposalRow) {
   return {
-    gross: null,
+    gross: proposal.grossAmount ?? null,
     net: proposal.releasedAmount ?? null,
     registeredAt: proposal.createdAt,
-    endorsedAt: null,
+    endorsedAt: proposal.endorsementDate ?? null,
     attachments: null
   };
 }
@@ -38,6 +41,7 @@ function Actions({
   onView,
   onEdit,
   onHistory,
+  onEndorsement,
   onDelete,
   name
 }: {
@@ -45,6 +49,7 @@ function Actions({
   onView: () => void;
   onEdit: () => void;
   onHistory: () => void;
+  onEndorsement?: () => void;
   onDelete: () => void;
 }) {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -52,7 +57,7 @@ function Actions({
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!position) return;
-    menu.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    menu.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     const close = () => setPosition(null);
     const outside = (event: PointerEvent) => {
       if (
@@ -110,7 +115,7 @@ function Actions({
             position
               ? null
               : {
-                  top: Math.min(rect.bottom + 4, window.innerHeight - 190),
+                  top: Math.min(rect.bottom + 4, window.innerHeight - 230),
                   left: Math.max(8, Math.min(rect.right - 220, window.innerWidth - 228))
                 }
           );
@@ -145,6 +150,11 @@ function Actions({
               <Edit3 className="h-4 w-4" />
               Editar proposta
             </button>
+            {onEndorsement && <button role="menuitem" type="button" onClick={action(onEndorsement)}
+              className="flex w-full items-center gap-2 rounded px-3 py-2 text-left text-sm hover:bg-blue-50 focus:bg-blue-50">
+              <CalendarDays className="h-4 w-4" />
+              Alterar data de averbação
+            </button>}
             <button
               role="menuitem"
               type="button"
@@ -181,6 +191,7 @@ export function MulticredProposalTable({
   onPageSize,
   onView,
   onEdit,
+  onEndorsement,
   onUpdate,
   onDelete
 }: {
@@ -193,6 +204,7 @@ export function MulticredProposalTable({
   onPageSize: (size: string) => void;
   onView: (proposal: ProposalRow, history?: boolean) => void;
   onEdit: (proposal: ProposalRow) => void;
+  onEndorsement?: (proposal: ProposalRow) => void;
   onUpdate: (id: string, value: { status: ProposalStatus }) => Promise<boolean>;
   onDelete: (proposal: ProposalRow) => void;
 }) {
@@ -320,10 +332,10 @@ export function MulticredProposalTable({
                     )}
                   </td>
                   <td
-                    className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-slate-400"
-                    title="Valor bruto não disponível no cadastro atual"
+                    className="whitespace-nowrap px-3 py-2 text-right tabular-nums"
+                    title="Valor bruto informado na proposta"
                   >
-                    —
+                    {formatMulticredGrossAmount(values.gross)}
                   </td>
                   <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">
                     {currency(values.net)}
@@ -334,10 +346,10 @@ export function MulticredProposalTable({
                       : "—"}
                   </td>
                   <td
-                    className="px-3 py-2 text-slate-400"
-                    title="Data de averbação não disponível no cadastro atual"
+                    className="whitespace-nowrap px-3 py-2 tabular-nums"
+                    title="Data civil de averbação"
                   >
-                    —
+                    {formatMulticredCivilDate(values.endorsedAt)}
                   </td>
                   <td className="px-3 py-2">
                     <select
@@ -368,6 +380,7 @@ export function MulticredProposalTable({
                       onView={() => onView(proposal)}
                       onEdit={() => onEdit(proposal)}
                       onHistory={() => onView(proposal, true)}
+                      onEndorsement={onEndorsement ? () => onEndorsement(proposal) : undefined}
                       onDelete={() => onDelete(proposal)}
                     />
                   </td>

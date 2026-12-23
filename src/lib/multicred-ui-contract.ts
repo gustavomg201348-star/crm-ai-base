@@ -23,6 +23,8 @@ export type ProposalRow = {
   proposalNumber?: string | null;
   contractNumber?: string | null;
   amount: string;
+  grossAmount?: string | null;
+  endorsementDate?: string | null;
   financedAmount?: string | null;
   releasedAmount?: string | null;
   installmentAmount?: string | null;
@@ -100,6 +102,8 @@ export type ProposalFilters = {
   product: string;
   bank: string;
   period: string;
+  endorsementFrom?: string;
+  endorsementTo?: string;
   from: string;
   to: string;
   assignedUserId: string;
@@ -219,6 +223,8 @@ export type MulticredProposalPayload = {
   proposalNumber?: string;
   contractNumber?: string;
   amount: string;
+  grossAmount?: string | null;
+  endorsementDate?: string | null;
   financedAmount?: string;
   releasedAmount?: string;
   installmentAmount?: string;
