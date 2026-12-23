@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import ts from "typescript";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MulticredContactPicker } from "../app/components/multicred/MulticredContactPicker";
@@ -29,6 +30,30 @@ test("financial edit fields preserve distinct amount and releasedAmount meanings
   const source = readFileSync("src/app/page.tsx", "utf8");
   assert.match(source, /placeholder="Valor da operacao"\s+required\s+value=\{editForm.amount\}/);
   assert.match(source, /placeholder="Valor liberado"\s+value=\{editForm.releasedAmount\}/);
+});
+
+test("quick registration clears the previous full-editor target before sharing form fields", () => {
+  const source = readFileSync("src/app/page.tsx", "utf8");
+  const ast = ts.createSourceFile("page.tsx", source, ts.ScriptTarget.Latest, true);
+  let verified = 0;
+  function walk(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "setQuickClientOpen" && node.arguments[0] && ts.isArrowFunction(node.arguments[0])) {
+      let parent: ts.Node | undefined = node.parent;
+      while (parent && !ts.isArrowFunction(parent)) parent = parent.parent;
+      assert(parent && ts.isArrowFunction(parent));
+      const handler = parent.body.getText(ast);
+      assert(handler.includes("setEditingClientId(null)"));
+      assert(handler.includes("setShowClientForm(false)"));
+      verified++;
+    }
+    ts.forEachChild(node, walk);
+  }
+  walk(ast); assert.equal(verified, 1);
+  for (const name of ["startNewClient", "startEditClient"]) {
+    const bodies: string[] = [];
+    function find(node: ts.Node) { if (ts.isFunctionDeclaration(node) && node.name?.text === name) bodies.push(node.body!.getText(ast)); ts.forEachChild(node, find); }
+    find(ast); assert.equal(bodies.length, 1); assert(bodies[0].includes("setQuickClientOpen(false)"));
+  }
 });
 
 test("rendering explicit contact selection performs no read, write, or automatic phone association", () => {

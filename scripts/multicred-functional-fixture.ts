@@ -26,6 +26,8 @@ async function main() {
     if (process.env.MULTICRED_FUNCTIONAL_VERIFY === "1") {
       const clients = await db.multicredClient.findMany({ where: { companyId } });
       assert.equal(clients.length, 8);
+      const originalA = clients.find(row => row.name === "Synthetic Selection A");
+      assert(originalA); assert.equal(originalA.cpf, "70000000744");
       const proposals = await db.proposal.findMany({ where: { companyId }, include: { history: true } });
       assert.equal(proposals.length, 5);
       const first = proposals.find(row => row.contractNumber === "SYNTHETIC-295-QUICK-NEW-1")!;

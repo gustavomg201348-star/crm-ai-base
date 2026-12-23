@@ -11481,6 +11481,7 @@ function Multicred({
   }
 
   function startNewClient() {
+    setQuickClientOpen(false);
     setClientSubmitError("");
     setEditingClientId(null);
     setClientForm(createEmptyMulticredClientForm());
@@ -11489,6 +11490,7 @@ function Multicred({
   }
 
   function startEditClient(client: MulticredClientRow) {
+    setQuickClientOpen(false);
     setClientSubmitError("");
     setEditingClientId(client.id);
     setClientForm(multicredClientToForm(client));
@@ -12149,6 +12151,9 @@ function Multicred({
                       <button
                         className="h-10 rounded border border-line px-3 text-sm font-semibold hover:bg-slate-50"
                         onClick={() => {
+                          setEditingClientId(null);
+                          setShowClientForm(false);
+                          setClientSubmitError("");
                           setClientForm(createEmptyMulticredClientForm());
                           setQuickClientOpen((current) => !current);
                         }}

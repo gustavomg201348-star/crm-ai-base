@@ -34,6 +34,13 @@ The API's public `message`, previously ignored in favor of its machine error
 code, is now used by the four Multicred create/edit callbacks. Failed client
 registration also retains inputs and shows inline guidance in both forms.
 
+A final cross-mode check reproduced another legacy state leak without saving:
+edit customer A, open a quick registration, enter temporary values, close that
+modal, then return to Clients. A's full editor was still open with the quick
+form's temporary values. Quick registration now clears the full editor's target
+and closes it; starting full registration/editing closes the quick form. This
+prevents shared temporary fields from being submitted against an old customer ID.
+
 ### Detached financial identity
 
 Two deterministic PostgreSQL counterexamples returned 200 before correction:
@@ -95,7 +102,7 @@ Additional observed results:
 
 ## Automated validation and execution notes
 
-- 34 parser/CPF/history unit tests and 4 frontend identity/selection tests passed.
+- 34 parser/CPF/history unit tests and 5 frontend identity/selection tests passed.
 - 17 PostgreSQL integration scenarios passed, including the two new counterexamples,
   explicit confirmation, concurrent registrations/financial edits, history and scope.
 - 272 selected regressions passed, including contacts, Attendance/history/media,
