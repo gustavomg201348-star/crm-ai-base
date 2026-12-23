@@ -51,6 +51,9 @@ jobs:
       - name: Validate Multicred financial parsing, CPF and direct client history
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/multicred-integrity.test.ts
 
+      - name: Validate Multicred explicit contact selection and client switches
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/multicred-form-identity.test.ts
+
       - name: Validate OpenCredit Foundation A unit tests
         run: npx --yes tsx@4.20.6 src/lib/opencredit-webhook.test.ts
 

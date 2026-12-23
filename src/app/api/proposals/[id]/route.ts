@@ -6,7 +6,7 @@ import { requireCompanyAdmin } from "@/lib/permissions";
 import { isPrismaKnownRequestError } from "@/lib/prisma-errors";
 import { isProposalStatus, mapProposal, proposalInclude } from "@/lib/proposals";
 import { safeLogError } from "@/lib/safe-logger";
-import { isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
+import { assertProposalIdentityHistory, isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 
 function readString(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -132,6 +132,7 @@ export async function PATCH(
     const proposal = await prisma.$transaction(async (tx) => {
       const current = await tx.proposal.findFirstOrThrow({ where: { id, companyId: session.companyId } });
       const effectiveClientId = shouldUpdateMulticredClient ? multicredClient?.id : current.multicredClientId;
+      if (effectiveClientId) await assertProposalIdentityHistory(tx, session.companyId, id, effectiveClientId);
       await resolveProposalContact(tx, session.companyId, effectiveClientId || undefined, current.contactId);
       const updated = await tx.proposal.update({
         where: { id },

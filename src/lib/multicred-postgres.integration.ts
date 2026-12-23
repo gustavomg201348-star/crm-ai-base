@@ -181,6 +181,61 @@ async function main() {
     for (const event of events) { const change = JSON.parse(event.detail!).amount; if (change) { assert.equal(change.before, amount); amount = change.after; } }
     assert.equal(amount, row.amount.toString());
   });
+  async function detachedFixture(seed: number) {
+    const cpf = (value: number) => {
+      const digits = String(value).padStart(9, "0").split("").map(Number);
+      for (const length of [9, 10]) {
+        const remainder = digits.reduce((sum, digit, i) => sum + digit * (length + 1 - i), 0) % 11;
+        digits.push(remainder < 2 ? 0 : 11 - remainder);
+      }
+      return digits.join("");
+    };
+    const c = await db.contact.create({ data: { companyId: company.id, name: "Synthetic without CPF", phone: "SYNTHETIC_" + seed } });
+    const registered = await register({ name: "Synthetic detached identity", cpf: cpf(seed), contactId: c.id });
+    assert.equal(registered.status, 201);
+    const client = (await registered.json()).client;
+    const created = await create({ multicredClientId: client.id, amount: "10.01" });
+    assert.equal(created.status, 201);
+    const proposal = (await created.json()).proposal;
+    assert.equal((await patch(proposal.id, { multicredClientId: null })).status, 200);
+    assert.equal((await editClient(client.id, { contactId: null })).status, 200);
+    return { client, proposal, contact: c, otherCpf: cpf(seed + 1) };
+  }
+  test("existing contacts with and without CPF are reused only through verified CPF or explicit confirmation", async () => {
+    const withCpf = await db.contact.create({ data: { companyId: company.id, name: "Synthetic known CPF", phone: "5511000000081", cpf: "70000000230" } });
+    const withoutCpf = await db.contact.create({ data: { companyId: company.id, name: "Synthetic missing CPF", phone: "5511000000082" } });
+    const before = await db.contact.count({ where: { companyId: company.id } });
+    const automatic = await register({ name: "Synthetic known CPF", cpf: withCpf.cpf, phone: withCpf.phone });
+    assert.equal(automatic.status, 201);
+    assert.equal((await automatic.json()).client.contactId, withCpf.id);
+    const body = { name: "Synthetic missing CPF", cpf: "70000000310", phone: withoutCpf.phone };
+    assert.equal((await register(body)).status, 409);
+    const confirmed = await register({ ...body, contactId: withoutCpf.id });
+    assert.equal(confirmed.status, 201);
+    const client = (await confirmed.json()).client;
+    assert.equal(client.contactId, withoutCpf.id);
+    for (let i = 0; i < 2; i++) {
+      const response = await create({ multicredClientId: client.id, amount: "12.29" });
+      assert.equal(response.status, 201);
+      assert.equal((await response.json()).proposal.contactId, withoutCpf.id);
+    }
+    assert.equal(await db.contact.count({ where: { companyId: company.id } }), before);
+    assert.equal((await db.contact.findUniqueOrThrow({ where: { id: withoutCpf.id } })).cpf, null);
+  });
+  test("detaching a proposal and contact does not erase the client's financial identity history", async () => {
+    const { client, otherCpf } = await detachedFixture(800000001);
+    assert.equal((await editClient(client.id, { cpf: otherCpf })).status, 409);
+    assert.equal((await db.multicredClient.findUniqueOrThrow({ where: { id: client.id } })).cpf, client.cpf);
+  });
+  test("a detached proposal cannot be reassociated with another person through a CPF-less contact", async () => {
+    const { client, proposal, otherCpf } = await detachedFixture(800000011);
+    const registered = await register({ name: "Different synthetic person", cpf: otherCpf });
+    assert.equal(registered.status, 201);
+    const other = (await registered.json()).client;
+    assert.equal((await patch(proposal.id, { multicredClientId: other.id })).status, 409);
+    assert.equal((await patch(proposal.id, { multicredClientId: client.id })).status, 200);
+    assert.equal((await db.proposal.findUniqueOrThrow({ where: { id: proposal.id } })).multicredClientId, client.id);
+  });
   test("no conversation, message, authority or outbound side effects are introduced", async () => {
     assert.equal(await db.conversation.count({ where: { contact: { companyId: company.id } } }), 0);
     assert.equal(await db.message.count({ where: { conversation: { contact: { companyId: company.id } } } }), 0);

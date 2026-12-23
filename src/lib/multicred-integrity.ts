@@ -120,8 +120,15 @@ export async function assertClientIdentityChange(
   tx: Prisma.TransactionClient, current: MulticredClient, cpf: string, contactId: string | null
 ) {
   // Existing financial history cannot be reassigned to a different person through profile edits.
-  if (cpf !== current.cpf && await tx.proposal.count({ where: { companyId: current.companyId, multicredClientId: current.id } })) {
-    throw new MulticredIntegrityError(409, "CPF com historico de propostas requer revisao manual.");
+  if (cpf !== current.cpf) {
+    const currentCount = await tx.proposal.count({ where: { companyId: current.companyId, multicredClientId: current.id } });
+    const changes = await tx.proposalHistory.findMany({
+      where: { companyId: current.companyId, action: "CLIENT_CHANGED", detail: { contains: JSON.stringify(current.id) } },
+      select: { detail: true }
+    });
+    if (currentCount || changes.some(event => clientChangeIds(event.detail).includes(current.id))) {
+      throw new MulticredIntegrityError(409, "CPF com historico de propostas requer revisao manual.");
+    }
   }
   if (contactId) {
     await resolveMulticredContact(tx, current.companyId, { cpf }, contactId);
@@ -130,5 +137,28 @@ export async function assertClientIdentityChange(
       select: { id: true }
     });
     if (mismatched) throw new MulticredIntegrityError(409, "Contato difere do historico de propostas.");
+  }
+}
+
+function clientChangeIds(detail: string | null): Array<string | null> {
+  try {
+    const data: unknown = JSON.parse(detail ?? "");
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw Error();
+    const { before, after } = data as Record<string, unknown>;
+    if ([before, after].some(id => id !== null && (typeof id !== "string" || !id))) throw Error();
+    return [before, after] as Array<string | null>;
+  } catch {
+    throw new MulticredIntegrityError(409, "Historico de identidade requer revisao manual.");
+  }
+}
+
+export async function assertProposalIdentityHistory(
+  tx: Prisma.TransactionClient, companyId: string, proposalId: string, clientId: string
+) {
+  const changes = await tx.proposalHistory.findMany({
+    where: { companyId, proposalId, action: "CLIENT_CHANGED" }, select: { detail: true }
+  });
+  if (changes.some(event => clientChangeIds(event.detail).some(id => id !== null && id !== clientId))) {
+    throw new MulticredIntegrityError(409, "Proposta possui historico de outra identidade.");
   }
 }
