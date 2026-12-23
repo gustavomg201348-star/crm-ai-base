@@ -3779,6 +3779,8 @@ export default function Home() {
       proposalNumber: string;
       contractNumber: string;
       amount: string;
+      grossAmount: string | null;
+      endorsementDate: string | null;
       financedAmount: string;
       releasedAmount: string;
       installmentAmount: string;

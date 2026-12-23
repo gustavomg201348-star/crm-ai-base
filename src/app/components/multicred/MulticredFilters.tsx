@@ -24,7 +24,9 @@ export function MulticredFilters({
     filters.bank,
     filters.product,
     filters.assignedUserId,
-    filters.period
+    filters.period,
+    filters.endorsementFrom,
+    filters.endorsementTo
   ].filter(Boolean).length;
   const field =
     "h-9 min-w-0 rounded border border-slate-200 bg-white px-2 text-xs outline-none focus:border-brand";
@@ -186,6 +188,18 @@ export function MulticredFilters({
                 </label>
               </>
             )}
+            <label className="grid gap-1 text-xs text-slate-500">
+              Averbação de
+              <input aria-label="Averbação inicial" className={field} type="date"
+                min="0001-01-01" max="9999-12-31" value={filters.endorsementFrom ?? ""}
+                onChange={(event) => set("endorsementFrom", event.target.value)} />
+            </label>
+            <label className="grid gap-1 text-xs text-slate-500">
+              Averbação até
+              <input aria-label="Averbação final" className={field} type="date"
+                min="0001-01-01" max="9999-12-31" value={filters.endorsementTo ?? ""}
+                onChange={(event) => set("endorsementTo", event.target.value)} />
+            </label>
             <button
               type="button"
               onClick={() =>
@@ -199,6 +213,8 @@ export function MulticredFilters({
                   period: "",
                   from: "",
                   to: "",
+                  endorsementFrom: "",
+                  endorsementTo: "",
                   sort: "date",
                   direction: "desc",
                   page: "1"

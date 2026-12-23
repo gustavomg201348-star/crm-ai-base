@@ -8,6 +8,7 @@ import { requireCompanyAdmin } from "@/lib/permissions";
 import { isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 import { safeLogError } from "@/lib/safe-logger";
 import { readMulticredPage, multicredPagination } from "@/lib/multicred-pagination";
+import { multicredEndorsementRange, parseMulticredCivilDate } from "@/lib/multicred-civil-date";
 import {
   isProposalStatus,
   mapProposal,
@@ -94,6 +95,7 @@ function buildProposalWhere(
     searchParams.get("from"),
     searchParams.get("to")
   );
+  const endorsementDate = multicredEndorsementRange(searchParams);
 
   return {
     companyId,
@@ -102,6 +104,7 @@ function buildProposalWhere(
     ...(bank ? { bank: { contains: bank } } : {}),
     ...(assignedUserId ? { assignedUserId } : {}),
     ...(createdAt ? { createdAt } : {}),
+    ...(endorsementDate ? { endorsementDate } : {}),
     ...(search
       ? {
           OR: [
@@ -242,7 +245,10 @@ export async function GET(request: NextRequest) {
     if (blocked) return blocked;
 
     let pageRequest: ReturnType<typeof readMulticredPage>;
-    try { pageRequest = readMulticredPage(request.nextUrl.searchParams); }
+    try {
+      pageRequest = readMulticredPage(request.nextUrl.searchParams);
+      multicredEndorsementRange(request.nextUrl.searchParams);
+    }
     catch { return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 }); }
     const where = buildProposalWhere(session.companyId, request.nextUrl.searchParams);
     const orderBy = buildOrderBy(request.nextUrl.searchParams);
@@ -311,6 +317,8 @@ export async function POST(request: NextRequest) {
           proposalNumber?: string;
           contractNumber?: string;
           amount?: string | number;
+          grossAmount?: string | number | null;
+          endorsementDate?: string | null;
           financedAmount?: string | number;
           releasedAmount?: string | number;
           installmentAmount?: string | number;
@@ -329,6 +337,10 @@ export async function POST(request: NextRequest) {
     }
 
     const amount = toMoney(body?.amount);
+    const grossAmount = body.grossAmount === null || body.grossAmount === "" ? null : toMoney(body.grossAmount);
+    let endorsementDate: string | null | undefined;
+    try { endorsementDate = parseMulticredCivilDate(body.endorsementDate); }
+    catch { return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 }); }
     const financedAmount = toMoney(body?.financedAmount);
     const releasedAmount = toMoney(body?.releasedAmount);
     const installmentAmount = toMoney(body?.installmentAmount);
@@ -348,6 +360,7 @@ export async function POST(request: NextRequest) {
 
     if (
       amount === null ||
+      (grossAmount === null && body.grossAmount !== null && body.grossAmount !== "") ||
       financedAmount === null ||
       releasedAmount === null ||
       installmentAmount === null ||
@@ -390,6 +403,8 @@ export async function POST(request: NextRequest) {
           proposalNumber: readOptionalString(body.proposalNumber),
           contractNumber: readOptionalString(body.contractNumber),
           amount: amount ?? releasedAmount ?? financedAmount ?? 0,
+          grossAmount,
+          endorsementDate,
           financedAmount,
           releasedAmount: releasedAmount ?? amount,
           installmentAmount,
@@ -425,7 +440,9 @@ export async function POST(request: NextRequest) {
           userId: session.id,
           action: "CREATED",
           title: "Proposta criada",
-          detail: `${created.product} no ${created.bank}`
+          detail: `${created.product} no ${created.bank}` +
+            (grossAmount != null || endorsementDate != null
+              ? ` ${JSON.stringify({ grossAmount: created.grossAmount?.toString() ?? null, endorsementDate: created.endorsementDate })}` : "")
         }
       });
 

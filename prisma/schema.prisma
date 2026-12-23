@@ -1636,6 +1636,8 @@ model Proposal {
   proposalNumber    String?
   contractNumber    String?
   amount            Decimal
+  grossAmount       Decimal?
+  endorsementDate   String?
   financedAmount    Decimal?
   releasedAmount    Decimal?
   installmentAmount Decimal?
@@ -1654,6 +1656,7 @@ model Proposal {
 
   @@index([companyId, createdAt])
   @@index([companyId, status, createdAt])
+  @@index([companyId, endorsementDate])
   @@index([companyId, bank])
   @@index([companyId, product])
   @@index([assignedUserId])
