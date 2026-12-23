@@ -4,6 +4,8 @@ import React, { type FormEvent, useEffect, useRef, useState } from "react";
 import { MulticredProposalTable } from "./MulticredProposalTable";
 import { MulticredFilters } from "./MulticredFilters";
 import { MulticredDashboard } from "./MulticredDashboard";
+import { MulticredContactPicker } from "./MulticredContactPicker";
+import { proposalClientIdentity } from "@/lib/multicred-form-identity";
 import { useMulticredDialog } from "./useMulticredDialog";
 import type { MulticredPagination } from "@/lib/multicred-pagination";
 import { multicredClientChoices, multicredMoneyInput } from "@/lib/multicred-presentation";
@@ -283,6 +285,7 @@ export function Multicred({
   const [showForm, setShowForm] = useState(false);
   const [proposalStep, setProposalStep] = useState<1 | 2 | 3 | 4>(1);
   const [quickClientOpen, setQuickClientOpen] = useState(false);
+  const [clientSubmitError, setClientSubmitError] = useState("");
   const [selectedProposal, setSelectedProposal] = useState<ProposalRow | null>(null);
   const [historyRequested, setHistoryRequested] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
@@ -532,6 +535,8 @@ export function Multicred({
   }
 
   function startNewClient() {
+    setQuickClientOpen(false);
+    setClientSubmitError("");
     setEditingClientId(null);
     setClientForm(createEmptyMulticredClientForm());
     setClientFormTab("personal");
@@ -539,6 +544,8 @@ export function Multicred({
   }
 
   function startEditClient(client: MulticredClientRow) {
+    setQuickClientOpen(false);
+    setClientSubmitError("");
     setEditingClientId(client.id);
     setClientForm(multicredClientToForm(client));
     setClientFormTab("personal");
@@ -547,12 +554,18 @@ export function Multicred({
 
   async function handleClientSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setClientSubmitError("");
 
     const saved = editingClientId
       ? await onUpdateClient(editingClientId, clientForm)
       : await onCreateClient(clientForm);
 
-    if (!saved) return;
+    if (!saved) {
+      setClientSubmitError(
+        "Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."
+      );
+      return;
+    }
 
     setShowClientForm(false);
     setEditingClientId(null);
@@ -562,13 +575,18 @@ export function Multicred({
   }
 
   async function handleQuickClientSubmit() {
+    setClientSubmitError("");
     const saved = await onCreateClient(clientForm);
-    if (!saved) return;
+    if (!saved) {
+      setClientSubmitError(
+        "Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."
+      );
+      return;
+    }
 
     setForm((current) => ({
       ...current,
-      multicredClientId: saved.id,
-      contactId: saved.contactId ?? ""
+      ...proposalClientIdentity(saved)
     }));
     setClientForm(createEmptyMulticredClientForm());
     setQuickClientOpen(false);
@@ -708,6 +726,7 @@ export function Multicred({
 
           {showClientForm && (
             <form
+              aria-label="Cadastro completo Multicred"
               className="mt-5 rounded border border-line bg-slate-50 p-4"
               onSubmit={handleClientSubmit}
             >
@@ -716,6 +735,11 @@ export function Multicred({
                   <p className="text-sm font-bold">
                     {editingClientId ? "Editar cliente" : "Novo cliente"}
                   </p>
+                  {clientSubmitError && (
+                    <p role="alert" className="text-sm text-rose-700">
+                      {clientSubmitError}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-500">
                     Preencha os dados por etapa para manter o cadastro organizado.
                   </p>
@@ -751,6 +775,15 @@ export function Multicred({
                 ))}
               </div>
 
+              <MulticredContactPicker
+                key={editingClientId ?? "new-client"}
+                value={clientForm.contactId}
+                onChange={(id) => updateClientForm("contactId", id)}
+                initialContact={
+                  clients.find((client) => client.id === editingClientId)?.contact ??
+                  contacts.find((contact) => contact.id === clientForm.contactId)
+                }
+              />
               <div className="mt-4 grid gap-3 md:grid-cols-3">
                 {clientFormTab === "personal" && (
                   <>
@@ -1228,6 +1261,9 @@ export function Multicred({
                         <button
                           className="h-10 rounded border border-line px-3 text-sm font-semibold hover:bg-slate-50"
                           onClick={() => {
+                            setEditingClientId(null);
+                            setShowClientForm(false);
+                            setClientSubmitError("");
                             setClientForm(createEmptyMulticredClientForm());
                             setQuickClientOpen((current) => !current);
                           }}
@@ -1248,8 +1284,17 @@ export function Multicred({
                       </label>
 
                       {quickClientOpen && (
-                        <div className="rounded border border-blue-100 bg-blue-50 p-4">
+                        <div
+                          role="group"
+                          aria-label="Cadastro rápido Multicred"
+                          className="rounded border border-blue-100 bg-blue-50 p-4"
+                        >
                           <p className="text-sm font-bold">Cadastro rapido</p>
+                          {clientSubmitError && (
+                            <p role="alert" className="mt-2 text-sm text-rose-700">
+                              {clientSubmitError}
+                            </p>
+                          )}
                           <div className="mt-3 grid gap-3 md:grid-cols-3">
                             <ContactInput
                               placeholder="Nome"
@@ -1270,6 +1315,10 @@ export function Multicred({
                               onChange={(value) => updateClientForm("whatsapp", value)}
                             />
                           </div>
+                          <MulticredContactPicker
+                            value={clientForm.contactId}
+                            onChange={(id) => updateClientForm("contactId", id)}
+                          />
                           <button
                             className="mt-3 h-10 rounded bg-brand px-4 text-sm font-semibold text-white"
                             onClick={() => void handleQuickClientSubmit()}
@@ -1293,8 +1342,7 @@ export function Multicred({
                             onClick={() =>
                               setForm((current) => ({
                                 ...current,
-                                multicredClientId: client.id,
-                                contactId: client.contactId ?? ""
+                                ...proposalClientIdentity(client)
                               }))
                             }
                             type="button"
@@ -1325,6 +1373,11 @@ export function Multicred({
                           }
                         >
                           <option value="">Usar contato vinculado ao cliente</option>
+                          {selectedMulticredClient?.contact && !contacts.some(contact => contact.id === selectedMulticredClient.contactId) && (
+                            <option value={selectedMulticredClient.contact.id}>
+                              {selectedMulticredClient.contact.name} - {selectedMulticredClient.contact.phone}
+                            </option>
+                          )}
                           {contacts.map((contact) => (
                             <option key={contact.id} value={contact.id}>
                               {contact.name} - {contact.phone}
@@ -1820,7 +1873,7 @@ export function Multicred({
                           {event.user ? ` - ${event.user.name}` : ""}
                         </p>
                         <p className="font-semibold">{event.title}</p>
-                        {event.detail && <p className="text-sm text-slate-600">{event.detail}</p>}
+                        {event.detail && <p className="text-sm text-slate-600 [overflow-wrap:anywhere]">{event.detail}</p>}
                       </div>
                     ))
                   ) : (

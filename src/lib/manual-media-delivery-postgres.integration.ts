@@ -19,10 +19,16 @@ const barrier = () => { let resolve!: () => void;const promise = new Promise<voi
 const errorCode = (code: string) => (error: unknown) => error instanceof ManualMediaDeliveryError && error.code === code;
 test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, async t => {
   let failMessage: string | null = null, failReceipt: string | null = null;
+  let finalAuthorityChange: (() => Promise<void>) | null = null, dispatchArmed = false;
   db.$use(async (params, next) => {
     if (failMessage && params.model === "Message" && params.action === "create" && params.args.data.conversationId === failMessage) throw Error("SYNTHETIC_POST_ACCEPTANCE_WRITE_FAILURE");
     if (failReceipt && params.model === "ManualMediaSendIntent" && params.action === "updateMany" && params.args.where.id === failReceipt && params.args.data.status === "ACCEPTED") throw Error("SYNTHETIC_RECEIPT_FAILURE");
-    return next(params);
+    const result = await next(params);
+    if (finalAuthorityChange && params.model === "ManualMediaSendIntent" && params.action === "updateMany" && params.args.data.status === "DISPATCHING") dispatchArmed = true;
+    if (finalAuthorityChange && dispatchArmed && params.model === "ConversationAuthority" && params.action === "findUnique") {
+      const change = finalAuthorityChange; finalAuthorityChange = null; dispatchArmed = false; await change();
+    }
+    return result;
   });
   async function fixture() {
     const company = await db.company.create({ data: { name: "Synthetic media", aiMode: "OFF" } });
@@ -57,6 +63,54 @@ test("durable manual media on disposable real PostgreSQL", { timeout: 120000 }, 
   globalThis.fetch = async () => { throw Error("REAL_NETWORK_FORBIDDEN"); };
   const ledger = (input: ManualMediaInput) => db.manualMediaSendIntent.findUniqueOrThrow({ where: { companyId_intentId: { companyId: input.session.companyId, intentId: input.intentId as string } } });
   try {
+    await t.test("historical media reply keeps its source without a second dispatch", async () => {
+      const f = await fixture();
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const previousBefore = await db.conversation.findUniqueOrThrow({ where: { id: previous.id } });
+      const previousAuthorityBefore = await db.conversationAuthority.findUnique({ where: { conversationId: previous.id } });
+      const tr = transport(); const service = createManualMediaDelivery(database, tr.fake);
+      const input = { ...f.input, replyToMessageId: source.id, authorize: async () => true };
+      await service.send(input); await service.send({ ...input, reconcileOnly: true });
+      assert.equal(tr.counts().sends, 1);
+      const message = await db.message.findFirstOrThrow({ where: { conversationId: f.c.id, direction: "outbound" } });
+      assert.equal(message.replyToMessageId, source.id); assert.equal(message.replyToProviderMessageId, source.providerMessageId);
+      assert.deepEqual(await db.conversation.findUniqueOrThrow({ where: { id: previous.id } }), previousBefore);
+      assert.deepEqual(await db.conversationAuthority.findUnique({ where: { conversationId: previous.id } }), previousAuthorityBefore);
+    });
+    for (const change of ["destination", "channel", "previous-channel", "current-closed", "transfer"] as const) await t.test(`historical media reply rejects ${change} before final dispatch`, async () => {
+      const f = await fixture();
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const tr = transport({ upload: async () => {
+        if (change === "destination") await peer.contact.update({ where: { id: f.contact.id }, data: { phone: "5548999999999" } });
+        if (change === "channel") await peer.channel.update({ where: { id: f.channel.id }, data: { phoneNumberId: randomUUID() } });
+        if (change === "previous-channel") { const other = await peer.channel.create({ data: { companyId: f.company.id, name: "Synthetic", provider: "meta", type: "whatsapp" } });
+          await peer.conversation.update({ where: { id: previous.id }, data: { channelId: other.id } }); }
+        if (change === "current-closed") await peer.conversation.update({ where: { id: f.c.id }, data: { status: "RESOLVED" } });
+        if (change === "transfer") { const other = await peer.user.create({ data: { companyId: f.company.id, role: "AGENT", name: "Synthetic", email: randomUUID()+"@invalid.test", passwordHash: "synthetic" } });
+          await peer.conversation.update({ where: { id: f.c.id }, data: { agentId: other.id } }); }
+      } });
+      await assert.rejects(createManualMediaDelivery(database, tr.fake).send({ ...f.input, replyToMessageId: source.id, authorize: async () => true }));
+      assert.equal(tr.counts().sends, 0);
+    });
+    await t.test("historical media reply cannot dispatch after a concurrent authority change", async () => {
+      const f = await fixture(), tr = transport(); let transitionCommitted = false;
+      const previous = await db.conversation.create({ data: { contactId: f.contact.id, channelId: f.channel.id,
+        status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+      const source = await db.message.create({ data: { conversationId: previous.id, direction: "inbound", body: "Synthetic prior", providerMessageId: "synthetic-old-" + randomUUID() } });
+      const { createConversationAuthorityService } = await import("./conversation-authority.service");
+      const authority = createConversationAuthorityService({ db: peer, provider: "postgresql" });
+      const scope = { companyId: f.company.id, channelId: f.channel.id, conversationId: f.c.id, actorUserId: f.user.id };
+      await authority.initialize({ ...scope, state: "HUMAN_QUEUE", logicalKey: randomUUID(), reason: "SYNTHETIC_TEST" });
+      finalAuthorityChange = async () => { await authority.transition({ ...scope, state: "HUMAN", ownerUserId: f.user.id,
+        expectedGeneration: BigInt(0), logicalKey: randomUUID(), reason: "SYNTHETIC_TEST" }); transitionCommitted = true; };
+      await assert.rejects(createManualMediaDelivery(database, tr.fake).send({ ...f.input, replyToMessageId: source.id, authorize: async () => true }));
+      assert.equal(transitionCommitted, false);
+      assert.equal(tr.counts().sends, 0);
+    });
     for (const role of ["ADMIN", "AGENT"] as const) await t.test("live completion preserves the authorized legacy assignment and opening: " + role, async () => {
       const f = await fixture(), tr = transport();
       await db.user.update({ where: { id: f.user.id }, data: { role } });

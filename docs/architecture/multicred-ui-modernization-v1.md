@@ -1,5 +1,9 @@
 # Multicred - modernizacao visual, Etapa 03
 
+Registro historico da entrega inicial. A integracao final com o #295 e a main
+atual esta documentada em [UI final integration](multicred-ui-final-integration.md).
+As referencias abaixo ao #295 ainda pendente descrevem apenas aquela entrega.
+
 Base: `1f5d623e4b6384496d1bd45c9a9683dcb454c982`.
 Branch: `codex/multicred-ui-modernization-v1`.
 

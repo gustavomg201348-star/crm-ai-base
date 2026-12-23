@@ -30,3 +30,12 @@ test("reads one representation of file data and never reads text or HTML", () =>
   assert.deepEqual(getTransferredFiles({ files: [] as unknown as FileList, items }), [image]);
   assert.deepEqual(getTransferredFiles({ files: [] as unknown as FileList, items: [] as unknown as DataTransferItemList }), []);
 });
+
+test("clipboard image extraction keeps the existing attachment validation", () => {
+  const image = new File(["synthetic"], "synthetic.png", { type: "image/png" });
+  const clipboard = { files: [], items: [{ kind: "file", getAsFile: () => image }] } as unknown as DataTransfer;
+  const files = getTransferredFiles(clipboard);
+  assert.deepEqual(files, [image]);
+  assert.equal(getAttendanceImageError(files), null);
+  assert.notEqual(getAttendanceImageError([new File(["synthetic"], "file.txt", { type: "text/plain" })]), null);
+});

@@ -1411,7 +1411,8 @@ export default function Home() {
   }, []);
   const selectedDetail = selection.scope === attendanceUserKey ? selection.conversation : null;
   const historyId = session && active === "atendimento" ? selectedDetail?.id ?? null : null;
-  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null]) : "";
+  const historyKey = historyId ? JSON.stringify([attendanceUserKey, historyId, selectedDetail?.channelId ?? null,
+    selectedDetail?.contact.id ?? null, selectedDetail?.agent?.id ?? null, selectedDetail?.status ?? null]) : "";
   const { loader: messageHistory, snapshot: history } = useAttendanceMessageHistory<ConversationMessageRow>(historyKey, historyId);
   const [optimisticMessage, setOptimisticMessage] = useState<{ signal: AbortSignal; key: string; message: ConversationMessageRow } | null>(null);
   const selectedConversation = useMemo(() => {
@@ -3750,7 +3751,7 @@ export default function Home() {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel criar proposta.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar proposta.");
       return false;
     }
 
@@ -3758,10 +3759,11 @@ export default function Home() {
     if (requestScope !== multicredScopeRef.current) return false;
     if (!data?.proposal?.id) { setAppError("Nao foi possivel confirmar a criacao da proposta."); return false; }
     setProposals((current) => [data.proposal, ...current]);
-    await loadProposals(proposalFilters);
-    void loadDashboard(dashboardFilters);
-    void loadKanban().catch(() => setAppError("Proposta salva; nao foi possivel atualizar o Kanban."));
-    void loadContacts(contactFilters);
+    setAppError("");
+    void loadProposals(proposalFilters).catch(() => {});
+    void loadDashboard(dashboardFilters).catch(() => {});
+    void loadKanban().catch(() => {});
+    void loadContacts(contactFilters).catch(() => {});
     return true;
   }
 
@@ -3800,18 +3802,20 @@ export default function Home() {
       const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
-      setAppError(data?.error ?? "Nao foi possivel atualizar proposta.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar proposta.");
       return false;
     }
 
     const data = (await response.json().catch(() => null)) as { proposal: ProposalRow } | null;
     if (requestScope !== multicredScopeRef.current) return false;
-    if (!data?.proposal?.id) { setAppError("Nao foi possivel confirmar a atualizacao da proposta."); return false; }
+    if (data?.proposal?.id !== id) { setAppError("Nao foi possivel confirmar a atualizacao da proposta."); return false; }
+    const updated = data.proposal;
     setProposals((current) =>
-      current.map((proposal) => (proposal.id === id ? data.proposal : proposal))
+      current.map((proposal) => (proposal.id === id ? updated : proposal))
     );
-    void loadProposals(proposalFilters);
-    void loadDashboard(dashboardFilters);
+    setAppError("");
+    void loadProposals(proposalFilters).catch(() => {});
+    void loadDashboard(dashboardFilters).catch(() => {});
     return true;
   }
 
@@ -3849,7 +3853,7 @@ export default function Home() {
     if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.client) {
-      setAppError(data?.error ?? "Nao foi possivel criar cliente Multicred.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar cliente Multicred.");
       return null;
     }
 
@@ -3872,7 +3876,7 @@ export default function Home() {
     if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.client) {
-      setAppError(data?.error ?? "Nao foi possivel atualizar cliente Multicred.");
+      setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar cliente Multicred.");
       return null;
     }
 
@@ -4750,6 +4754,8 @@ export default function Home() {
             <TagsSettingsPage
               renderTag={tag => <TagBadge tag={tag} />}
               formatDate={formatRelativeDate}
+              canExport={userIsAdmin(session)}
+              onRefreshTags={loadSettingsTags}
               tags={settingsTags}
               loading={tagsLoading}
               onCreateTag={handleCreateTag}
@@ -8137,6 +8143,7 @@ function Atendimento({
           viewport={viewport}
           onTimelineScroll={onTimelineScroll}
           messages={selectedConversation?.messages}
+          conversationId={selectedConversation?.id}
           contactName={formatContactNameForUi(selectedConversation?.contact.name)}
           messageHistory={messageHistory}
           onRetryMessages={onRetryMessages}
