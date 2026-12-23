@@ -1,7 +1,9 @@
 "use client";
 
-import { MulticredContactPicker } from "@/app/components/multicred/MulticredContactPicker";
-import { proposalClientIdentity } from "@/lib/multicred-form-identity";
+import { Multicred } from "@/app/components/multicred/Multicred";
+import { emptyMulticredFilters, emptyMulticredMetrics, MulticredPageLoader } from "@/lib/multicred-page-loader";
+import type { MulticredPagination } from "@/lib/multicred-pagination";
+import { type ProposalStatus, type ProposalRow, type ProposalMetrics, type ProposalFilters, type MulticredClientRow, type MulticredClientForm, type MulticredProductShortcut, type MulticredProductForm, type MulticredProposalPayload, proposalStatusLabels } from "@/lib/multicred-ui-contract";
 
 import { AttendanceMutationClient, applyMutationMetadata, isMutationSnapshot, isStaleMutationSnapshot } from "@/lib/attendance-mutation-client";
 
@@ -605,235 +607,6 @@ type AiAnalysis = {
   source?: "openai" | "fallback" | "guardrail";
 };
 
-type ProposalStatus =
-  | "NEW"
-  | "TYPED"
-  | "ANALYSIS"
-  | "PENDING"
-  | "APPROVED"
-  | "PAID"
-  | "CANCELED"
-  | "REJECTED"
-  | "DRAFT"
-  | "FORMALIZING"
-  | "REWORK";
-
-type ProposalRow = {
-  id: string;
-  contactId: string;
-  multicredClientId?: string | null;
-  assignedUserId?: string | null;
-  bank: string;
-  agreement: string;
-  product: string;
-  operation?: string | null;
-  proposalNumber?: string | null;
-  contractNumber?: string | null;
-  amount: string;
-  financedAmount?: string | null;
-  releasedAmount?: string | null;
-  installmentAmount?: string | null;
-  term?: number | null;
-  commission: string;
-  commissionReceived?: string | null;
-  notes?: string | null;
-  status: ProposalStatus;
-  createdAt: string;
-  updatedAt?: string;
-  assignedUser?: {
-    id: string;
-    name: string;
-    email: string;
-    role: UserRole;
-  } | null;
-  history?: Array<{
-    id: string;
-    action: string;
-    title: string;
-    detail?: string | null;
-    createdAt: string;
-    user?: { id: string; name: string; email: string } | null;
-  }>;
-  contact: {
-    id: string;
-    name: string;
-    phone: string;
-    email?: string | null;
-    cpf?: string | null;
-    origin: string;
-    stage: string;
-    temperature: string;
-    owner: string;
-    lastMessage?: string | null;
-    tags: Array<{ id: string; name: string; color: string }>;
-  };
-  multicredClient?: {
-    id: string;
-    name: string;
-    cpf: string;
-    phone?: string | null;
-    whatsapp?: string | null;
-    bank?: string | null;
-    agency?: string | null;
-    account?: string | null;
-    pixKey?: string | null;
-  } | null;
-};
-
-type ProposalMetrics = {
-  count: number;
-  totalAmount: number;
-  paidAmount: number;
-  formalizingAmount: number;
-  commissionForecast: number;
-  commissionReceived: number;
-  ticketAverage: number;
-  totalProposals: number;
-  analysisCount: number;
-  pendingCount: number;
-  approvedCount: number;
-  paidCount: number;
-  commissionAverage: number;
-  conversionByProduct: Array<{ name: string; total: number; paid: number; rate: number }>;
-  conversionByBank: Array<{ name: string; total: number; paid: number; rate: number }>;
-  productionByOperator: Array<{ userId: string; total: number; paid: number }>;
-};
-
-type ProposalFilters = {
-  search: string;
-  status: string;
-  product: string;
-  bank: string;
-  period: string;
-  from: string;
-  to: string;
-  assignedUserId: string;
-  sort: string;
-  direction: string;
-};
-
-type MulticredClientRow = {
-  id: string;
-  companyId: string;
-  contactId?: string | null;
-  name: string;
-  cpf: string;
-  rg?: string | null;
-  birthDate?: string | null;
-  motherName?: string | null;
-  maritalStatus?: string | null;
-  phone?: string | null;
-  whatsapp?: string | null;
-  email?: string | null;
-  zipCode?: string | null;
-  street?: string | null;
-  number?: string | null;
-  complement?: string | null;
-  district?: string | null;
-  city?: string | null;
-  state?: string | null;
-  bank?: string | null;
-  agency?: string | null;
-  account?: string | null;
-  accountType?: string | null;
-  pixKey?: string | null;
-  notes?: string | null;
-  createdAt: string;
-  updatedAt: string;
-  createdBy?: { id: string; name: string; email: string } | null;
-  contact?: {
-    id: string;
-    name: string;
-    phone: string;
-    cpf?: string | null;
-    email?: string | null;
-  } | null;
-  proposals?: Array<{
-    id: string;
-    bank: string;
-    agreement: string;
-    product: string;
-    amount: string;
-    commission: string;
-    status: ProposalStatus;
-    createdAt: string;
-  }>;
-};
-
-type MulticredClientForm = {
-  contactId: string;
-  name: string;
-  cpf: string;
-  rg: string;
-  birthDate: string;
-  motherName: string;
-  maritalStatus: string;
-  phone: string;
-  whatsapp: string;
-  email: string;
-  zipCode: string;
-  street: string;
-  number: string;
-  complement: string;
-  district: string;
-  city: string;
-  state: string;
-  bank: string;
-  agency: string;
-  account: string;
-  accountType: string;
-  pixKey: string;
-  notes: string;
-};
-
-type MulticredProductShortcut = {
-  id: string;
-  companyId?: string;
-  bankId: string;
-  bankName: string;
-  bankCode?: string | null;
-  bankColor: string;
-  bankCategory?: string | null;
-  agreement: string;
-  product: string;
-  description?: string | null;
-  isActive: boolean;
-  position: number;
-  createdAt?: string;
-  updatedAt?: string;
-};
-
-type MulticredProductForm = {
-  bankName: string;
-  bankCode: string;
-  bankColor: string;
-  bankCategory: string;
-  agreement: string;
-  product: string;
-  description: string;
-};
-
-type MulticredProposalPayload = {
-  contactId?: string;
-  multicredClientId?: string;
-  assignedUserId?: string;
-  bank: string;
-  agreement: string;
-  product: string;
-  operation?: string;
-  proposalNumber?: string;
-  contractNumber?: string;
-  amount: string;
-  financedAmount?: string;
-  releasedAmount?: string;
-  installmentAmount?: string;
-  term?: string;
-  commission: string;
-  commissionReceived?: string;
-  notes?: string;
-  status: ProposalStatus;
-};
-
 type CampaignRow = {
   id: string;
   name: string;
@@ -1153,83 +926,6 @@ const conversationStatusIndicatorClasses: Record<ConversationRow["status"], stri
   SOLD: "bg-violet-500",
   RESOLVED: "bg-slate-400"
 };
-
-const proposalStatusLabels: Record<ProposalStatus, string> = {
-  NEW: "Novo",
-  TYPED: "Digitado",
-  ANALYSIS: "Em analise",
-  PENDING: "Pendente",
-  APPROVED: "Aprovado",
-  DRAFT: "Rascunho",
-  FORMALIZING: "Formalizacao",
-  PAID: "Pago",
-  CANCELED: "Cancelado",
-  REJECTED: "Reprovado",
-  REWORK: "Pendencia"
-};
-
-const fallbackMulticredProducts: MulticredProductShortcut[] = [
-  {
-    id: "fallback-mercantil-inss",
-    bankId: "fallback-mercantil",
-    bankName: "Mercantil",
-    agreement: "INSS",
-    product: "Consignado INSS",
-    bankColor: "blue",
-    bankCategory: "INSS",
-    description: "Aposentados e pensionistas.",
-    isActive: true,
-    position: 0
-  },
-  {
-    id: "fallback-mercantil-fgts",
-    bankId: "fallback-mercantil",
-    bankName: "Mercantil",
-    agreement: "FGTS",
-    product: "Antecipacao FGTS",
-    bankColor: "emerald",
-    bankCategory: "FGTS",
-    description: "Saque-aniversario e antecipacao.",
-    isActive: true,
-    position: 1
-  },
-  {
-    id: "fallback-c6-clt",
-    bankId: "fallback-c6",
-    bankName: "C6 Ficsa",
-    agreement: "CLT",
-    product: "Credito do Trabalhador",
-    bankColor: "violet",
-    bankCategory: "CLT",
-    description: "Operacao CLT.",
-    isActive: true,
-    position: 2
-  },
-  {
-    id: "fallback-bmg-inss",
-    bankId: "fallback-bmg",
-    bankName: "BMG",
-    agreement: "INSS",
-    product: "Cartao Beneficio",
-    bankColor: "amber",
-    bankCategory: "INSS",
-    description: "Beneficio e cartao.",
-    isActive: true,
-    position: 3
-  },
-  {
-    id: "fallback-3rn-clt",
-    bankId: "fallback-3rn",
-    bankName: "3RN",
-    agreement: "CLT",
-    product: "Credito do Trabalhador",
-    bankColor: "slate",
-    bankCategory: "CLT",
-    description: "Atalho CLT.",
-    isActive: true,
-    position: 4
-  }
-];
 
 function formatMessagePreview(value?: string | null) {
   return value?.replace(/\s+/g, " ").trim() || "Sem mensagens.";
@@ -1676,6 +1372,31 @@ export default function Home() {
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
   const [proposals, setProposals] = useState<ProposalRow[]>([]);
   const [multicredClients, setMulticredClients] = useState<MulticredClientRow[]>([]);
+  const multicredScopeKey = `${session?.company.id ?? ""}:${session?.user.id ?? ""}:${session?.user.role ?? ""}`;
+  const multicredScopeRef = useRef(multicredScopeKey);
+  multicredScopeRef.current = multicredScopeKey;
+  const [proposalDataScope, setProposalDataScope] = useState("");
+  const [proposalFilterScope, setProposalFilterScope] = useState("");
+  const [multicredContactsScope, setMulticredContactsScope] = useState("");
+  const multicredPageLoader = useRef<MulticredPageLoader | null>(null);
+  if (!multicredPageLoader.current) multicredPageLoader.current = new MulticredPageLoader((...args) => fetch(...args));
+  const [proposalPagination, setProposalPagination] = useState<MulticredPagination | null>(null);
+  const [proposalPageError, setProposalPageError] = useState(false);
+  useEffect(() => {
+    multicredPageLoader.current?.invalidate();
+    setProposals([]);
+    setProposalPagination(null);
+    setProposalMetrics(emptyMulticredMetrics());
+    setProposalDataScope("");
+    setMulticredContactsScope("");
+    setProposalPageError(false);
+    setProposalFilterScope(multicredScopeKey);
+    setProposalFilters(current => {
+      const empty = emptyMulticredFilters();
+      return Object.keys(empty).every(key => current[key as keyof ProposalFilters] === empty[key as keyof ProposalFilters]) ? current : empty;
+    });
+    setMulticredClientSearch("");
+  }, [multicredScopeKey]);
   const [multicredProducts, setMulticredProducts] = useState<MulticredProductShortcut[]>([]);
   const [multicredClientSearch, setMulticredClientSearch] = useState("");
   const [dashboard, setDashboard] = useState<DashboardData>(emptyDashboardData);
@@ -1806,7 +1527,9 @@ export default function Home() {
     tagId: "",
     temperature: ""
   });
-  const [proposalFilters, setProposalFilters] = useState({
+  const [proposalFilters, setProposalFilters] = useState<ProposalFilters>({
+    page: "1",
+    pageSize: "25",
     search: "",
     status: "",
     product: "",
@@ -2105,6 +1828,7 @@ export default function Home() {
   }, [attendanceScope, setSession]);
 
   const loadContacts = useCallback(async (filters = contactFilters) => {
+    const requestScope = multicredScopeRef.current;
     setContactsLoading(true);
     setAppError("");
 
@@ -2117,6 +1841,7 @@ export default function Home() {
     if (response.ok) {
       const data = (await response.json()) as { contacts: ContactRow[] };
       setContacts(data.contacts);
+      setMulticredContactsScope(requestScope);
     } else {
       setAppError("Nao foi possivel carregar contatos. Confira banco e login.");
     }
@@ -3157,28 +2882,22 @@ export default function Home() {
   }
 
   const loadProposals = useCallback(async (filters = proposalFilters) => {
+    if (multicredScopeKey !== multicredScopeRef.current || proposalFilterScope !== multicredScopeKey) return;
     setProposalsLoading(true);
-    setAppError("");
-
-    const params = new URLSearchParams();
-    Object.entries(filters).forEach(([key, value]) => {
-      if (value) params.set(key, value);
-    });
-
-    const response = await fetch(`/api/proposals?${params.toString()}`);
-    if (response.ok) {
-      const data = (await response.json()) as {
-        proposals: ProposalRow[];
-        metrics: ProposalMetrics;
-      };
-      setProposals(data.proposals);
-      setProposalMetrics(data.metrics);
+    setProposalPageError(false);
+    const result = await multicredPageLoader.current!.load({ page: "1", pageSize: "25", ...filters });
+    if (!result || multicredScopeKey !== multicredScopeRef.current) return;
+    if (result.ok) {
+      setProposals(result.data.proposals);
+      setProposalMetrics(result.data.metrics);
+      setProposalPagination(result.data.pagination);
+      setProposalDataScope(multicredScopeKey);
     } else {
-      setAppError("Nao foi possivel carregar propostas.");
+      setProposalPageError(true);
     }
 
     setProposalsLoading(false);
-  }, [proposalFilters]);
+  }, [proposalFilters, multicredScopeKey, proposalFilterScope]);
 
   const loadMulticredClients = useCallback(async (search = multicredClientSearch) => {
     setMulticredClientsLoading(true);
@@ -4019,24 +3738,27 @@ export default function Home() {
   }
 
   async function handleCreateProposal(payload: MulticredProposalPayload) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch("/api/proposals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     }).catch(() => null);
 
-    if (!response?.ok) {
-      const data = (await response?.json().catch(() => null)) as
+    if (requestScope !== multicredScopeRef.current) return false;
+    if (!response) { setAppError("Nao foi possivel confirmar a criacao da proposta."); return false; }
+    if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar proposta.");
       return false;
     }
 
-    const data = (await response.json().catch(() => null)) as { proposal?: ProposalRow } | null;
-    if (!data?.proposal?.id) { setAppError("Nao foi possivel confirmar a proposta."); return false; }
-    const created = data.proposal;
-    setProposals((current) => [created, ...current]);
+    const data = (await response.json().catch(() => null)) as { proposal: ProposalRow } | null;
+    if (requestScope !== multicredScopeRef.current) return false;
+    if (!data?.proposal?.id) { setAppError("Nao foi possivel confirmar a criacao da proposta."); return false; }
+    setProposals((current) => [data.proposal, ...current]);
     setAppError("");
     void loadProposals(proposalFilters).catch(() => {});
     void loadDashboard(dashboardFilters).catch(() => {});
@@ -4067,22 +3789,26 @@ export default function Home() {
       status: ProposalStatus;
     }>
   ) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch(`/api/proposals/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     }).catch(() => null);
 
-    if (!response?.ok) {
-      const data = (await response?.json().catch(() => null)) as
+    if (requestScope !== multicredScopeRef.current) return false;
+    if (!response) { setAppError("Nao foi possivel confirmar a atualizacao da proposta."); return false; }
+    if (!response.ok) {
+      const data = (await response.json().catch(() => null)) as
         | { error?: string }
         | null;
       setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar proposta.");
       return false;
     }
 
-    const data = (await response.json().catch(() => null)) as { proposal?: ProposalRow } | null;
-    if (data?.proposal?.id !== id) { setAppError("Nao foi possivel confirmar a proposta."); return false; }
+    const data = (await response.json().catch(() => null)) as { proposal: ProposalRow } | null;
+    if (requestScope !== multicredScopeRef.current) return false;
+    if (data?.proposal?.id !== id) { setAppError("Nao foi possivel confirmar a atualizacao da proposta."); return false; }
     const updated = data.proposal;
     setProposals((current) =>
       current.map((proposal) => (proposal.id === id ? updated : proposal))
@@ -4094,7 +3820,9 @@ export default function Home() {
   }
 
   async function handleDeleteProposal(id: string) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch(`/api/proposals/${id}`, { method: "DELETE" });
+    if (requestScope !== multicredScopeRef.current) return;
 
     if (!response.ok) {
       const data = (await response.json().catch(() => null)) as
@@ -4111,15 +3839,18 @@ export default function Home() {
   }
 
   async function handleCreateMulticredClient(payload: MulticredClientForm) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch("/api/multicred/clients", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
 
+    if (requestScope !== multicredScopeRef.current) return null;
     const data = (await response.json().catch(() => null)) as
       | { client?: MulticredClientRow; error?: string }
       | null;
+    if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.client) {
       setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel criar cliente Multicred.");
@@ -4132,6 +3863,7 @@ export default function Home() {
   }
 
   async function handleUpdateMulticredClient(id: string, payload: MulticredClientForm) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch(`/api/multicred/clients/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -4141,6 +3873,7 @@ export default function Home() {
     const data = (await response.json().catch(() => null)) as
       | { client?: MulticredClientRow; error?: string }
       | null;
+    if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.client) {
       setAppError((data as { message?: string } | null)?.message ?? data?.error ?? "Nao foi possivel atualizar cliente Multicred.");
@@ -4155,10 +3888,12 @@ export default function Home() {
   }
 
   async function handleLoadMulticredClientDetail(id: string) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch(`/api/multicred/clients/${id}`);
     const data = (await response.json().catch(() => null)) as
       | { client?: MulticredClientRow; error?: string }
       | null;
+    if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.client) {
       setAppError(data?.error ?? "Nao foi possivel carregar cliente Multicred.");
@@ -4170,6 +3905,7 @@ export default function Home() {
   }
 
   async function handleCreateMulticredProduct(payload: MulticredProductForm) {
+    const requestScope = multicredScopeRef.current;
     const response = await fetch("/api/multicred/products", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -4179,6 +3915,7 @@ export default function Home() {
     const data = (await response.json().catch(() => null)) as
       | { product?: MulticredProductShortcut; error?: string }
       | null;
+    if (requestScope !== multicredScopeRef.current) return null;
 
     if (!response.ok || !data?.product) {
       setAppError(data?.error ?? "Nao foi possivel salvar produto Multicred.");
@@ -4295,9 +4032,11 @@ export default function Home() {
       void loadChannels();
       void loadCampaigns();
       void loadLeadAssignmentSettings();
-      void loadProposals(proposalFilters);
-      void loadMulticredClients(multicredClientSearch);
-      void loadMulticredProducts();
+      if (proposalFilterScope === multicredScopeKey) {
+        void loadProposals(proposalFilters);
+        void loadMulticredClients(multicredClientSearch);
+        void loadMulticredProducts();
+      }
     }
     if (userIsPlatformAdmin(session)) {
       void loadCompanies();
@@ -4315,6 +4054,8 @@ export default function Home() {
     loadCompanies,
     multicredClientSearch,
     proposalFilters,
+    proposalFilterScope,
+    multicredScopeKey,
     session
   ]);
 
@@ -4912,17 +4653,21 @@ export default function Home() {
           )}
           {active === "multicred" && userIsAdmin(session) && (
             <Multicred
+              key={multicredScopeKey}
               attendants={attendants}
-              contacts={contacts}
-              clients={multicredClients}
+              contacts={multicredContactsScope === multicredScopeKey ? contacts : []}
+              clients={multicredClients.filter(client => client.companyId === session.company.id)}
               clientsLoading={multicredClientsLoading}
-              clientSearch={multicredClientSearch}
-              filters={proposalFilters}
+              clientSearch={proposalFilterScope === multicredScopeKey ? multicredClientSearch : ""}
+              filters={proposalFilterScope === multicredScopeKey ? proposalFilters : emptyMulticredFilters()}
               loading={proposalsLoading}
-              metrics={proposalMetrics}
-              products={multicredProducts}
+              metrics={proposalDataScope === multicredScopeKey ? proposalMetrics : emptyMulticredMetrics()}
+              products={multicredProducts.filter(product => product.companyId === session.company.id)}
               productsLoading={multicredProductsLoading}
-              proposals={proposals}
+              proposals={proposalDataScope === multicredScopeKey ? proposals : []}
+              dataLoaded={proposalDataScope === multicredScopeKey}
+              pagination={proposalDataScope === multicredScopeKey ? proposalPagination : null}
+              pageError={proposalPageError}
               onClientSearchChange={(search) => {
                 setMulticredClientSearch(search);
                 void loadMulticredClients(search);
@@ -4931,7 +4676,10 @@ export default function Home() {
               onCreateProduct={handleCreateMulticredProduct}
               onCreateProposal={handleCreateProposal}
               onDeleteProposal={handleDeleteProposal}
-              onFiltersChange={setProposalFilters}
+              onFiltersChange={(next) => setProposalFilters((current) => {
+                const changed = Object.entries(next).some(([key, value]) => !["page", "pageSize"].includes(key) && current[key as keyof ProposalFilters] !== value);
+                return { ...next, page: changed ? "1" : next.page ?? "1" };
+              })}
               onLoadClientDetail={handleLoadMulticredClientDetail}
               onRefreshClients={() => loadMulticredClients(multicredClientSearch)}
               onRefreshProducts={loadMulticredProducts}
@@ -11024,1973 +10772,6 @@ function cltActionLabel(action: string) {
   };
 
   return labels[action] ?? action;
-}
-
-function createEmptyMulticredClientForm(): MulticredClientForm {
-  return {
-    contactId: "",
-    name: "",
-    cpf: "",
-    rg: "",
-    birthDate: "",
-    motherName: "",
-    maritalStatus: "",
-    phone: "",
-    whatsapp: "",
-    email: "",
-    zipCode: "",
-    street: "",
-    number: "",
-    complement: "",
-    district: "",
-    city: "",
-    state: "",
-    bank: "",
-    agency: "",
-    account: "",
-    accountType: "",
-    pixKey: "",
-    notes: ""
-  };
-}
-
-function multicredClientToForm(client: MulticredClientRow): MulticredClientForm {
-  return {
-    contactId: client.contactId ?? "",
-    name: client.name ?? "",
-    cpf: client.cpf ?? "",
-    rg: client.rg ?? "",
-    birthDate: client.birthDate ? client.birthDate.slice(0, 10) : "",
-    motherName: client.motherName ?? "",
-    maritalStatus: client.maritalStatus ?? "",
-    phone: client.phone ?? "",
-    whatsapp: client.whatsapp ?? "",
-    email: client.email ?? "",
-    zipCode: client.zipCode ?? "",
-    street: client.street ?? "",
-    number: client.number ?? "",
-    complement: client.complement ?? "",
-    district: client.district ?? "",
-    city: client.city ?? "",
-    state: client.state ?? "",
-    bank: client.bank ?? "",
-    agency: client.agency ?? "",
-    account: client.account ?? "",
-    accountType: client.accountType ?? "",
-    pixKey: client.pixKey ?? "",
-    notes: client.notes ?? ""
-  };
-}
-
-function QuickSelectGroup({
-  label,
-  options,
-  value,
-  otherValue,
-  onChange,
-  onOtherChange
-}: {
-  label: string;
-  options: string[];
-  value: string;
-  otherValue: string;
-  onChange: (value: string) => void;
-  onOtherChange: (value: string) => void;
-}) {
-  const isOther = value === "Outros" || (value && !options.includes(value));
-
-  return (
-    <div>
-      <p className="text-sm font-bold">{label}</p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        {options.map((option) => (
-          <button
-            key={option}
-            className={clsx(
-              "rounded-full border px-3 py-2 text-sm font-semibold transition",
-              (value === option || (option === "Outros" && isOther))
-                ? "border-brand bg-blue-50 text-brand"
-                : "border-line bg-white text-slate-600 hover:bg-slate-50"
-            )}
-            onClick={() => onChange(option)}
-            type="button"
-          >
-            {option}
-          </button>
-        ))}
-      </div>
-      {isOther && (
-        <input
-          className="mt-3 h-10 w-full rounded border border-line px-3 text-sm outline-none"
-          placeholder="Digite manualmente"
-          value={otherValue}
-          onChange={(event) => onOtherChange(event.target.value)}
-        />
-      )}
-    </div>
-  );
-}
-
-function ProductQuickSelect({
-  options,
-  value,
-  onChange
-}: {
-  options: string[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const isKnown = options.includes(value);
-  return (
-    <QuickSelectGroup
-      label="Produto"
-      options={options}
-      value={isKnown ? value : value ? "Outros" : ""}
-      otherValue={isKnown ? "" : value}
-      onChange={(next) => onChange(next === "Outros" ? "" : next)}
-      onOtherChange={onChange}
-    />
-  );
-}
-
-function BankQuickSelect({
-  options,
-  value,
-  onChange
-}: {
-  options: string[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const isKnown = options.includes(value);
-  return (
-    <QuickSelectGroup
-      label="Banco"
-      options={options}
-      value={isKnown ? value : value ? "Outros" : ""}
-      otherValue={isKnown ? "" : value}
-      onChange={(next) => onChange(next === "Outros" ? "" : next)}
-      onOtherChange={onChange}
-    />
-  );
-}
-
-function Multicred({
-  attendants,
-  contacts,
-  clients,
-  clientsLoading,
-  clientSearch,
-  filters,
-  loading,
-  metrics,
-  products,
-  productsLoading,
-  proposals,
-  onClientSearchChange,
-  onCreateClient,
-  onCreateProduct,
-  onCreateProposal,
-  onDeleteProposal,
-  onFiltersChange,
-  onLoadClientDetail,
-  onRefreshClients,
-  onRefreshProducts,
-  onUpdateClient,
-  onUpdateProposal
-}: {
-  attendants: AttendantRow[];
-  contacts: ContactRow[];
-  clients: MulticredClientRow[];
-  clientsLoading: boolean;
-  clientSearch: string;
-  filters: ProposalFilters;
-  loading: boolean;
-  metrics: ProposalMetrics;
-  products: MulticredProductShortcut[];
-  productsLoading: boolean;
-  proposals: ProposalRow[];
-  onClientSearchChange: (search: string) => void;
-  onCreateClient: (payload: MulticredClientForm) => Promise<MulticredClientRow | null>;
-  onCreateProduct: (payload: MulticredProductForm) => Promise<MulticredProductShortcut | null>;
-  onCreateProposal: (payload: MulticredProposalPayload) => Promise<boolean>;
-  onDeleteProposal: (id: string) => Promise<void>;
-  onFiltersChange: (filters: ProposalFilters) => void;
-  onLoadClientDetail: (id: string) => Promise<MulticredClientRow | null>;
-  onRefreshClients: () => Promise<void>;
-  onRefreshProducts: () => Promise<void>;
-  onUpdateClient: (
-    id: string,
-    payload: MulticredClientForm
-  ) => Promise<MulticredClientRow | null>;
-  onUpdateProposal: (
-    id: string,
-    payload: Partial<{
-      bank: string;
-      multicredClientId?: string | null;
-      assignedUserId?: string | null;
-      agreement: string;
-      product: string;
-      operation: string;
-      proposalNumber: string;
-      contractNumber: string;
-      amount: string;
-      financedAmount: string;
-      releasedAmount: string;
-      installmentAmount: string;
-      term: string;
-      commission: string;
-      commissionReceived: string;
-      notes: string;
-      status: ProposalStatus;
-    }>
-  ) => Promise<boolean>;
-}) {
-  const [activeTab, setActiveTab] = useState<"proposals" | "clients">("proposals");
-  const [showForm, setShowForm] = useState(false);
-  const [proposalStep, setProposalStep] = useState<1 | 2 | 3 | 4>(1);
-  const [quickClientOpen, setQuickClientOpen] = useState(false);
-  const [proposalSubmitError, setProposalSubmitError] = useState("");
-  const [clientSubmitError, setClientSubmitError] = useState("");
-  const [selectedProposal, setSelectedProposal] = useState<ProposalRow | null>(null);
-  const [showProductForm, setShowProductForm] = useState(false);
-  const [showClientForm, setShowClientForm] = useState(false);
-  const [clientFormTab, setClientFormTab] = useState<
-    "personal" | "address" | "bank" | "notes"
-  >("personal");
-  const [editingClientId, setEditingClientId] = useState<string | null>(null);
-  const [selectedClientDetail, setSelectedClientDetail] =
-    useState<MulticredClientRow | null>(null);
-  const [clientDetailLoading, setClientDetailLoading] = useState(false);
-  const [clientForm, setClientForm] = useState<MulticredClientForm>(
-    createEmptyMulticredClientForm
-  );
-  const [editingProposalId, setEditingProposalId] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    contactId: "",
-    multicredClientId: "",
-    bank: "Banco Master",
-    agreement: "FGTS",
-    product: "Antecipacao FGTS",
-    operation: "",
-    proposalNumber: "",
-    contractNumber: "",
-    amount: "",
-    financedAmount: "",
-    releasedAmount: "",
-    installmentAmount: "",
-    term: "",
-    commission: "",
-    commissionReceived: "",
-    notes: "",
-    assignedUserId: "",
-    status: "NEW" as ProposalStatus
-  });
-  const [editForm, setEditForm] = useState({
-    multicredClientId: "",
-    bank: "",
-    agreement: "",
-    product: "",
-    operation: "",
-    proposalNumber: "",
-    contractNumber: "",
-    amount: "",
-    financedAmount: "",
-    releasedAmount: "",
-    installmentAmount: "",
-    term: "",
-    commission: "",
-    commissionReceived: "",
-    notes: "",
-    assignedUserId: "",
-    status: "NEW" as ProposalStatus
-  });
-  const [productForm, setProductForm] = useState<MulticredProductForm>({
-    bankName: "",
-    bankCode: "",
-    bankColor: "blue",
-    bankCategory: "",
-    agreement: "",
-    product: "",
-    description: ""
-  });
-  const clientFormTabs = [
-    { id: "personal", label: "Dados pessoais" },
-    { id: "address", label: "Endereco" },
-    { id: "bank", label: "Dados bancarios" },
-    { id: "notes", label: "Observacoes" }
-  ] as const;
-
-  const selectedMulticredClient =
-    clients.find((client) => client.id === form.multicredClientId) ?? null;
-  const selectedContactId =
-    form.contactId || selectedMulticredClient?.contactId || "";
-  const visibleProducts = products.length > 0 ? products : fallbackMulticredProducts;
-  const statusOptions = Object.entries(proposalStatusLabels) as Array<
-    [ProposalStatus, string]
-  >;
-  const productColorOptions = ["blue", "emerald", "violet", "amber", "slate"] as const;
-  const proposalSteps = [
-    { id: 1, label: "Cliente" },
-    { id: 2, label: "Produto" },
-    { id: 3, label: "Banco" },
-    { id: 4, label: "Dados" }
-  ] as const;
-  const quickProducts = [
-    "FGTS",
-    "CLT",
-    "INSS",
-    "Portabilidade",
-    "Cartao",
-    "Refin",
-    "Saque",
-    "Outros"
-  ];
-  const quickBanks = [
-    "V8",
-    "PAN",
-    "C6",
-    "BMG",
-    "Mercantil",
-    "Facta",
-    "Caixa",
-    "Daycoval",
-    "Outros"
-  ];
-  const productFilters = ["FGTS", "CLT", "INSS", "Portabilidade", "Cartao", "Refin", "Saque"];
-  const bankFilters = ["V8", "PAN", "C6", "BMG", "Mercantil", "Facta", "Caixa", "Daycoval"];
-  const periodOptions = [
-    ["today", "Hoje"],
-    ["yesterday", "Ontem"],
-    ["7d", "7 dias"],
-    ["30d", "30 dias"],
-    ["custom", "Personalizado"]
-  ] as const;
-  const stats = [
-    {
-      label: "Total de propostas",
-      value: String(metrics.totalProposals ?? metrics.count),
-      icon: FileText
-    },
-    {
-      label: "Em analise",
-      value: String(metrics.analysisCount ?? 0),
-      icon: Clock3
-    },
-    {
-      label: "Pendentes",
-      value: String(metrics.pendingCount ?? 0),
-      icon: AlertTriangle
-    },
-    {
-      label: "Aprovadas",
-      value: String(metrics.approvedCount ?? 0),
-      icon: Check
-    },
-    {
-      label: "Pagas",
-      value: String(metrics.paidCount ?? 0),
-      icon: CheckCheck
-    },
-    {
-      label: "Comissao prevista",
-      value: formatCurrency(metrics.commissionForecast),
-      icon: Banknote
-    },
-    {
-      label: "Comissao recebida",
-      value: formatCurrency(metrics.commissionReceived ?? 0),
-      icon: CircleDollarSign
-    },
-    {
-      label: "Ticket medio",
-      value: formatCurrency(metrics.ticketAverage),
-      icon: TrendingUp
-    }
-  ];
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedContactId && !form.multicredClientId) return;
-
-    setProposalSubmitError("");
-    const saved = await onCreateProposal({
-      ...form,
-      contactId: selectedContactId || undefined,
-      amount: form.releasedAmount || form.amount || form.financedAmount,
-      commission: form.commission || "0"
-    });
-    if (!saved) { setProposalSubmitError("Não foi possível confirmar a proposta. Os dados foram mantidos."); return; }
-    setForm((current) => ({
-      ...current,
-      proposalNumber: "",
-      contractNumber: "",
-      amount: "",
-      financedAmount: "",
-      releasedAmount: "",
-      installmentAmount: "",
-      term: "",
-      commission: "",
-      commissionReceived: "",
-      notes: "",
-      multicredClientId: form.multicredClientId,
-      contactId: selectedContactId,
-      assignedUserId: form.assignedUserId
-    }));
-    setShowForm(false);
-    setProposalStep(1);
-  }
-
-  function startEdit(proposal: ProposalRow) {
-    setProposalSubmitError("");
-    setEditingProposalId(proposal.id);
-    setEditForm({
-      multicredClientId: proposal.multicredClientId ?? "",
-      bank: proposal.bank,
-      agreement: proposal.agreement,
-      product: proposal.product,
-      operation: proposal.operation ?? "",
-      proposalNumber: proposal.proposalNumber ?? "",
-      contractNumber: proposal.contractNumber ?? "",
-      amount: proposal.amount,
-      financedAmount: proposal.financedAmount ?? "",
-      releasedAmount: proposal.releasedAmount ?? "",
-      installmentAmount: proposal.installmentAmount ?? "",
-      term: proposal.term ? String(proposal.term) : "",
-      commission: proposal.commission,
-      commissionReceived: proposal.commissionReceived ?? "",
-      notes: proposal.notes ?? "",
-      assignedUserId: proposal.assignedUserId ?? "",
-      status: proposal.status
-    });
-  }
-
-  async function handleEditSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!editingProposalId) return;
-
-    setProposalSubmitError("");
-    if (!(await onUpdateProposal(editingProposalId, editForm))) {
-      setProposalSubmitError("Não foi possível confirmar a alteração. Os dados foram mantidos."); return;
-    }
-    setEditingProposalId(null);
-  }
-
-  function updateClientForm(field: keyof MulticredClientForm, value: string) {
-    setClientForm((current) => ({ ...current, [field]: value }));
-  }
-
-  function startNewClient() {
-    setQuickClientOpen(false);
-    setClientSubmitError("");
-    setEditingClientId(null);
-    setClientForm(createEmptyMulticredClientForm());
-    setClientFormTab("personal");
-    setShowClientForm(true);
-  }
-
-  function startEditClient(client: MulticredClientRow) {
-    setQuickClientOpen(false);
-    setClientSubmitError("");
-    setEditingClientId(client.id);
-    setClientForm(multicredClientToForm(client));
-    setClientFormTab("personal");
-    setShowClientForm(true);
-  }
-
-  async function handleClientSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setClientSubmitError("");
-
-    const saved = editingClientId
-      ? await onUpdateClient(editingClientId, clientForm)
-      : await onCreateClient(clientForm);
-
-    if (!saved) { setClientSubmitError("Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."); return; }
-
-    setShowClientForm(false);
-    setEditingClientId(null);
-    setClientForm(createEmptyMulticredClientForm());
-    setSelectedClientDetail(saved);
-    await onRefreshClients();
-  }
-
-  async function handleQuickClientSubmit() {
-    setClientSubmitError("");
-    const saved = await onCreateClient(clientForm);
-    if (!saved) { setClientSubmitError("Confira o CPF e confirme explicitamente o contato do CRM quando necessário. Nenhum vínculo foi presumido pelo telefone."); return; }
-
-    setForm((current) => ({
-      ...current,
-      ...proposalClientIdentity(saved)
-    }));
-    setClientForm(createEmptyMulticredClientForm());
-    setQuickClientOpen(false);
-    await onRefreshClients();
-  }
-
-  async function openClientDetail(clientId: string) {
-    setClientDetailLoading(true);
-    const detail = await onLoadClientDetail(clientId);
-    if (detail) setSelectedClientDetail(detail);
-    setClientDetailLoading(false);
-  }
-
-  function applyBankShortcut(shortcut: MulticredProductShortcut) {
-    setActiveTab("proposals");
-    setShowForm(true);
-    setForm((current) => ({
-      ...current,
-      bank: shortcut.bankName,
-      agreement: shortcut.agreement,
-      product: shortcut.product
-    }));
-  }
-
-  async function handleProductSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const saved = await onCreateProduct(productForm);
-    if (!saved) return;
-
-    setProductForm({
-      bankName: "",
-      bankCode: "",
-      bankColor: "blue",
-      bankCategory: "",
-      agreement: "",
-      product: "",
-      description: ""
-    });
-    setShowProductForm(false);
-    await onRefreshProducts();
-  }
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center gap-2 rounded-full border border-line bg-white p-1 shadow-soft">
-        <button
-          className={clsx(
-            "rounded-full px-4 py-2 text-sm font-semibold transition",
-            activeTab === "proposals"
-              ? "bg-brand text-white shadow-sm"
-              : "text-slate-600 hover:bg-slate-50"
-          )}
-          onClick={() => setActiveTab("proposals")}
-          type="button"
-        >
-          Propostas
-        </button>
-        <button
-          className={clsx(
-            "rounded-full px-4 py-2 text-sm font-semibold transition",
-            activeTab === "clients"
-              ? "bg-brand text-white shadow-sm"
-              : "text-slate-600 hover:bg-slate-50"
-          )}
-          onClick={() => setActiveTab("clients")}
-          type="button"
-        >
-          Clientes
-        </button>
-      </div>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {stats.map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <div key={stat.label} className="rounded border border-line bg-white p-5 shadow-soft">
-              <Icon className="h-5 w-5 text-brand" />
-              <p className="mt-4 text-sm text-slate-500">{stat.label}</p>
-              <strong className="mt-2 block text-2xl">{stat.value}</strong>
-            </div>
-          );
-        })}
-      </div>
-      {activeTab === "clients" && (
-        <section className="rounded border border-line bg-white p-5 shadow-soft">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h3 className="text-lg font-bold">Clientes Multicred</h3>
-              <p className="text-sm text-slate-500">
-                Cadastro completo para propostas, bancos e operacao interna.
-              </p>
-            </div>
-            <button
-              className="flex h-10 items-center gap-2 rounded bg-brand px-3 text-sm font-semibold text-white"
-              onClick={startNewClient}
-              type="button"
-            >
-              <Plus className="h-4 w-4" />
-              Novo cliente
-            </button>
-          </div>
-
-          <div className="mt-5 flex h-10 items-center gap-2 rounded border border-line px-3">
-            <Search className="h-4 w-4 text-slate-400" />
-            <input
-              className="w-full bg-transparent text-sm outline-none"
-              placeholder="Buscar por nome, CPF ou telefone"
-              value={clientSearch}
-              onChange={(event) => onClientSearchChange(event.target.value)}
-            />
-          </div>
-
-          {showClientForm && (
-            <form
-              aria-label="Cadastro completo Multicred"
-              className="mt-5 rounded border border-line bg-slate-50 p-4"
-              onSubmit={handleClientSubmit}
-            >
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div>
-                  <p className="text-sm font-bold">
-                    {editingClientId ? "Editar cliente" : "Novo cliente"}
-                  </p>
-                  {clientSubmitError && <p role="alert" className="text-sm text-rose-700">{clientSubmitError}</p>}
-                  <p className="text-xs text-slate-500">
-                    Preencha os dados por etapa para manter o cadastro organizado.
-                  </p>
-                </div>
-                <button
-                  className="flex h-9 items-center justify-center gap-2 rounded border border-line bg-white px-3 text-sm font-semibold"
-                  onClick={() => {
-                    setShowClientForm(false);
-                    setEditingClientId(null);
-                  }}
-                  type="button"
-                >
-                  <X className="h-4 w-4" />
-                  Fechar
-                </button>
-              </div>
-
-              <div className="mt-4 flex flex-wrap gap-2">
-                {clientFormTabs.map((tab) => (
-                  <button
-                    key={tab.id}
-                    className={clsx(
-                      "rounded-full px-3 py-1.5 text-xs font-semibold transition",
-                      clientFormTab === tab.id
-                        ? "bg-brand text-white"
-                        : "border border-line bg-white text-slate-600 hover:bg-slate-50"
-                    )}
-                    onClick={() => setClientFormTab(tab.id)}
-                    type="button"
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              <MulticredContactPicker
-                key={editingClientId ?? "new-client"}
-                value={clientForm.contactId}
-                onChange={(contactId) => updateClientForm("contactId", contactId)}
-                initialContact={clients.find(client => client.id === editingClientId)?.contact ?? contacts.find(contact => contact.id === clientForm.contactId)}
-              />
-              <div className="mt-4 grid gap-3 md:grid-cols-3">
-                {clientFormTab === "personal" && (
-                  <>
-                    <ContactInput
-                      placeholder="Nome"
-                      required
-                      value={clientForm.name}
-                      onChange={(value) => updateClientForm("name", value)}
-                    />
-                    <ContactInput
-                      placeholder="CPF"
-                      required
-                      value={clientForm.cpf}
-                      onChange={(value) => updateClientForm("cpf", value)}
-                    />
-                    <ContactInput
-                      placeholder="RG"
-                      value={clientForm.rg}
-                      onChange={(value) => updateClientForm("rg", value)}
-                    />
-                    <input
-                      className="h-10 rounded border border-line px-3 outline-none"
-                      type="date"
-                      value={clientForm.birthDate}
-                      onChange={(event) => updateClientForm("birthDate", event.target.value)}
-                    />
-                    <ContactInput
-                      placeholder="Nome da mae"
-                      value={clientForm.motherName}
-                      onChange={(value) => updateClientForm("motherName", value)}
-                    />
-                    <ContactInput
-                      placeholder="Estado civil"
-                      value={clientForm.maritalStatus}
-                      onChange={(value) => updateClientForm("maritalStatus", value)}
-                    />
-                    <ContactInput
-                      placeholder="Telefone"
-                      value={clientForm.phone}
-                      onChange={(value) => updateClientForm("phone", value)}
-                    />
-                    <ContactInput
-                      placeholder="WhatsApp"
-                      value={clientForm.whatsapp}
-                      onChange={(value) => updateClientForm("whatsapp", value)}
-                    />
-                    <ContactInput
-                      placeholder="Email"
-                      type="email"
-                      value={clientForm.email}
-                      onChange={(value) => updateClientForm("email", value)}
-                    />
-                  </>
-                )}
-
-                {clientFormTab === "address" && (
-                  <>
-                    <ContactInput
-                      placeholder="CEP"
-                      value={clientForm.zipCode}
-                      onChange={(value) => updateClientForm("zipCode", value)}
-                    />
-                    <ContactInput
-                      placeholder="Rua"
-                      value={clientForm.street}
-                      onChange={(value) => updateClientForm("street", value)}
-                    />
-                    <ContactInput
-                      placeholder="Numero"
-                      value={clientForm.number}
-                      onChange={(value) => updateClientForm("number", value)}
-                    />
-                    <ContactInput
-                      placeholder="Complemento"
-                      value={clientForm.complement}
-                      onChange={(value) => updateClientForm("complement", value)}
-                    />
-                    <ContactInput
-                      placeholder="Bairro"
-                      value={clientForm.district}
-                      onChange={(value) => updateClientForm("district", value)}
-                    />
-                    <ContactInput
-                      placeholder="Cidade"
-                      value={clientForm.city}
-                      onChange={(value) => updateClientForm("city", value)}
-                    />
-                    <ContactInput
-                      placeholder="UF"
-                      maxLength={2}
-                      value={clientForm.state}
-                      onChange={(value) => updateClientForm("state", value.toUpperCase())}
-                    />
-                  </>
-                )}
-
-                {clientFormTab === "bank" && (
-                  <>
-                    <ContactInput
-                      placeholder="Banco"
-                      value={clientForm.bank}
-                      onChange={(value) => updateClientForm("bank", value)}
-                    />
-                    <ContactInput
-                      placeholder="Agencia"
-                      value={clientForm.agency}
-                      onChange={(value) => updateClientForm("agency", value)}
-                    />
-                    <ContactInput
-                      placeholder="Conta"
-                      value={clientForm.account}
-                      onChange={(value) => updateClientForm("account", value)}
-                    />
-                    <ContactInput
-                      placeholder="Tipo de conta"
-                      value={clientForm.accountType}
-                      onChange={(value) => updateClientForm("accountType", value)}
-                    />
-                    <ContactInput
-                      placeholder="Chave Pix"
-                      value={clientForm.pixKey}
-                      onChange={(value) => updateClientForm("pixKey", value)}
-                    />
-                  </>
-                )}
-
-                {clientFormTab === "notes" && (
-                  <textarea
-                    className="min-h-28 rounded border border-line px-3 py-2 text-sm outline-none md:col-span-3"
-                    placeholder="Observacoes"
-                    value={clientForm.notes}
-                    onChange={(event) => updateClientForm("notes", event.target.value)}
-                  />
-                )}
-              </div>
-
-              <button className="mt-4 h-10 rounded bg-brand px-4 text-sm font-semibold text-white">
-                {editingClientId ? "Salvar alteracoes" : "Criar cliente"}
-              </button>
-            </form>
-          )}
-
-          <div className="mt-5 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]">
-            <div className="overflow-hidden rounded border border-line">
-              <div className="hidden grid-cols-[1.3fr_0.8fr_0.9fr_0.7fr] bg-slate-50 px-4 py-3 text-xs font-semibold uppercase text-slate-500 md:grid">
-                <span>Cliente</span>
-                <span>CPF</span>
-                <span>Contato</span>
-                <span>Acoes</span>
-              </div>
-              <div className="divide-y divide-line">
-                {clients.map((client) => (
-                  <div
-                    key={client.id}
-                    className={clsx(
-                      "grid gap-3 px-4 py-4 text-sm md:grid-cols-[1.3fr_0.8fr_0.9fr_0.7fr]",
-                      selectedClientDetail?.id === client.id && "bg-blue-50"
-                    )}
-                  >
-                    <div>
-                      <p className="font-semibold">{client.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {client.city || client.state
-                          ? `${client.city ?? ""}${client.city && client.state ? " / " : ""}${client.state ?? ""}`
-                          : "Cliente Multicred"}
-                      </p>
-                    </div>
-                    <p className="text-slate-700">{formatCpf(client.cpf)}</p>
-                    <div>
-                      <p>{client.whatsapp ?? client.phone ?? "-"}</p>
-                      <p className="text-xs text-slate-500">{client.email ?? "Sem email"}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        className="grid h-9 w-9 place-items-center rounded border border-line text-slate-600 hover:bg-slate-50"
-                        onClick={() => void openClientDetail(client.id)}
-                        title="Ver propostas"
-                        type="button"
-                      >
-                        <FileText className="h-4 w-4" />
-                      </button>
-                      <button
-                        className="grid h-9 w-9 place-items-center rounded border border-line text-slate-600 hover:bg-slate-50"
-                        onClick={() => startEditClient(client)}
-                        title="Editar cliente"
-                        type="button"
-                      >
-                        <Edit3 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-                {!clientsLoading && clients.length === 0 && (
-                  <div className="p-6 text-sm text-slate-500">
-                    Nenhum cliente Multicred encontrado.
-                  </div>
-                )}
-                {clientsLoading && (
-                  <div className="p-6 text-sm text-slate-500">
-                    Carregando clientes Multicred...
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <aside className="rounded border border-line bg-slate-50 p-4">
-              <h4 className="font-bold">Detalhes do cliente</h4>
-              {!selectedClientDetail && (
-                <p className="mt-3 text-sm text-slate-500">
-                  Selecione um cliente para visualizar dados e propostas vinculadas.
-                </p>
-              )}
-              {clientDetailLoading && (
-                <p className="mt-3 text-sm text-slate-500">Carregando detalhes...</p>
-              )}
-              {selectedClientDetail && !clientDetailLoading && (
-                <div className="mt-3 space-y-4 text-sm">
-                  <div>
-                    <p className="font-semibold">{selectedClientDetail.name}</p>
-                    <p className="text-slate-500">
-                      CPF {formatCpf(selectedClientDetail.cpf)} ·{" "}
-                      {selectedClientDetail.whatsapp ?? selectedClientDetail.phone ?? "sem telefone"}
-                    </p>
-                  </div>
-                  <div className="rounded border border-line bg-white p-3">
-                    <p className="text-xs font-semibold uppercase text-slate-500">
-                      Propostas vinculadas
-                    </p>
-                    <div className="mt-2 space-y-2">
-                      {(selectedClientDetail.proposals ?? []).map((proposal) => (
-                        <div key={proposal.id} className="rounded bg-slate-50 p-2">
-                          <p className="font-semibold">{proposal.product}</p>
-                          <p className="text-xs text-slate-500">
-                            {proposal.bank} · {formatCurrency(proposal.amount)} ·{" "}
-                            {proposalStatusLabels[proposal.status]}
-                          </p>
-                        </div>
-                      ))}
-                      {(!selectedClientDetail.proposals ||
-                        selectedClientDetail.proposals.length === 0) && (
-                        <p className="text-xs text-slate-500">
-                          Nenhuma proposta vinculada ainda.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  {selectedClientDetail.notes && (
-                    <div className="rounded border border-line bg-white p-3">
-                      <p className="text-xs font-semibold uppercase text-slate-500">
-                        Observacoes
-                      </p>
-                      <p className="mt-2 text-slate-700">{selectedClientDetail.notes}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-            </aside>
-          </div>
-        </section>
-      )}
-      {activeTab === "proposals" && (
-      <section className="rounded border border-line bg-white p-5 shadow-soft">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h3 className="text-lg font-bold">Esteira de propostas</h3>
-            <p className="text-sm text-slate-500">
-              {loading ? "Carregando propostas..." : `${metrics.count} proposta(s) ativa(s)`}
-            </p>
-          </div>
-          <button
-            className="flex h-10 items-center gap-2 rounded bg-brand px-3 text-sm font-semibold text-white"
-            onClick={() => {
-              setProposalStep(1);
-              setShowForm(true);
-            }}
-            type="button"
-          >
-            <Plus className="h-4 w-4" />
-            Nova proposta
-          </button>
-        </div>
-
-        <div className="mt-5 rounded border border-line bg-slate-50 p-4">
-          <div className="flex flex-col gap-1 md:flex-row md:items-center md:justify-between">
-            <div>
-              <p className="text-sm font-bold">Atalhos de bancos e produtos</p>
-              <p className="text-xs text-slate-500">
-                Cadastre bancos e produtos para preencher propostas rapidamente.
-              </p>
-            </div>
-            <button
-              className="flex h-9 items-center gap-2 rounded border border-line bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-              onClick={() => setShowProductForm((current) => !current)}
-              type="button"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Novo atalho
-            </button>
-          </div>
-          {showProductForm && (
-            <form
-              className="mt-4 grid gap-3 rounded border border-line bg-white p-3 md:grid-cols-4"
-              onSubmit={handleProductSubmit}
-            >
-              <ContactInput
-                placeholder="Banco"
-                required
-                value={productForm.bankName}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, bankName: value }))
-                }
-              />
-              <ContactInput
-                placeholder="Convenio"
-                required
-                value={productForm.agreement}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, agreement: value }))
-                }
-              />
-              <ContactInput
-                placeholder="Produto"
-                required
-                value={productForm.product}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, product: value }))
-                }
-              />
-              <select
-                className="h-10 rounded border border-line px-3 text-sm outline-none"
-                value={productForm.bankColor}
-                onChange={(event) =>
-                  setProductForm((current) => ({
-                    ...current,
-                    bankColor: event.target.value
-                  }))
-                }
-              >
-                {productColorOptions.map((color) => (
-                  <option key={color} value={color}>
-                    {color}
-                  </option>
-                ))}
-              </select>
-              <ContactInput
-                placeholder="Codigo do banco"
-                value={productForm.bankCode}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, bankCode: value }))
-                }
-              />
-              <ContactInput
-                placeholder="Categoria"
-                value={productForm.bankCategory}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, bankCategory: value }))
-                }
-              />
-              <ContactInput
-                placeholder="Descricao curta"
-                value={productForm.description}
-                onChange={(value) =>
-                  setProductForm((current) => ({ ...current, description: value }))
-                }
-              />
-              <button className="h-10 rounded bg-brand px-3 text-sm font-semibold text-white">
-                Salvar atalho
-              </button>
-            </form>
-          )}
-          <div className="mt-3 grid gap-2 md:grid-cols-5">
-            {visibleProducts.map((shortcut) => (
-              <button
-                key={shortcut.id}
-                className={clsx(
-                  "rounded border bg-white p-3 text-left text-sm transition hover:-translate-y-0.5 hover:shadow-soft",
-                  shortcut.bankColor === "blue" && "border-blue-100 hover:bg-blue-50",
-                  shortcut.bankColor === "emerald" &&
-                    "border-emerald-100 hover:bg-emerald-50",
-                  shortcut.bankColor === "violet" &&
-                    "border-violet-100 hover:bg-violet-50",
-                  shortcut.bankColor === "amber" && "border-amber-100 hover:bg-amber-50",
-                  shortcut.bankColor === "slate" && "border-slate-200 hover:bg-slate-50"
-                )}
-                onClick={() => applyBankShortcut(shortcut)}
-                type="button"
-              >
-                <span className="block font-bold">{shortcut.bankName}</span>
-                <span className="mt-1 block text-xs font-semibold text-brand">
-                  {shortcut.agreement}
-                </span>
-                <span className="mt-2 block text-xs text-slate-500">
-                  {shortcut.description ?? shortcut.product}
-                </span>
-              </button>
-            ))}
-            {productsLoading && (
-              <div className="rounded border border-line bg-white p-3 text-sm text-slate-500">
-                Carregando atalhos...
-              </div>
-            )}
-          </div>
-        </div>
-
-        {showForm && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4">
-            <form
-              aria-label="Nova proposta Multicred"
-              className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl"
-              onSubmit={handleSubmit}
-            >
-              <div className="flex items-start justify-between border-b border-line p-5">
-                <div>
-                  <p className="text-xs font-semibold uppercase tracking-wide text-brand">
-                    Multicred
-                  </p>
-                  <h3 className="text-xl font-bold">Nova proposta</h3>
-                  {proposalSubmitError && <p role="alert" className="text-sm text-rose-700">{proposalSubmitError}</p>}
-                  <p className="text-sm text-slate-500">
-                    Cadastre a proposta em etapas e vincule ao cliente Multicred.
-                  </p>
-                </div>
-                <button
-                  className="grid h-9 w-9 place-items-center rounded-full border border-line text-slate-500 hover:bg-slate-50"
-                  onClick={() => setShowForm(false)}
-                  type="button"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="border-b border-line px-5 py-3">
-                <div className="grid gap-2 md:grid-cols-4">
-                  {proposalSteps.map((step) => (
-                    <button
-                      key={step.id}
-                      className={clsx(
-                        "rounded-full border px-3 py-2 text-sm font-semibold transition",
-                        proposalStep === step.id
-                          ? "border-brand bg-blue-50 text-brand"
-                          : "border-line bg-white text-slate-500 hover:bg-slate-50"
-                      )}
-                      onClick={() => setProposalStep(step.id)}
-                      type="button"
-                    >
-                      {step.id}. {step.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-5">
-                {proposalStep === 1 && (
-                  <div className="space-y-4">
-                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                      <div>
-                        <p className="font-bold">Cliente</p>
-                        <p className="text-sm text-slate-500">
-                          Busque por nome, CPF ou telefone e selecione o cliente.
-                        </p>
-                      </div>
-                      <button
-                        className="h-10 rounded border border-line px-3 text-sm font-semibold hover:bg-slate-50"
-                        onClick={() => {
-                          setEditingClientId(null);
-                          setShowClientForm(false);
-                          setClientSubmitError("");
-                          setClientForm(createEmptyMulticredClientForm());
-                          setQuickClientOpen((current) => !current);
-                        }}
-                        type="button"
-                      >
-                        Cadastrar novo cliente
-                      </button>
-                    </div>
-
-                    <label className="flex h-11 items-center gap-2 rounded border border-line px-3">
-                      <Search className="h-4 w-4 text-slate-400" />
-                      <input
-                        className="w-full bg-transparent text-sm outline-none"
-                        placeholder="Buscar cliente Multicred"
-                        value={clientSearch}
-                        onChange={(event) => onClientSearchChange(event.target.value)}
-                      />
-                    </label>
-
-                    {quickClientOpen && (
-                      <div role="group" aria-label="Cadastro rápido Multicred" className="rounded border border-blue-100 bg-blue-50 p-4">
-                        <p className="text-sm font-bold">Cadastro rapido</p>
-                        {clientSubmitError && <p role="alert" className="mt-2 text-sm text-rose-700">{clientSubmitError}</p>}
-                        <div className="mt-3 grid gap-3 md:grid-cols-3">
-                          <ContactInput
-                            placeholder="Nome"
-                            required
-                            value={clientForm.name}
-                            onChange={(value) => updateClientForm("name", value)}
-                          />
-                          <ContactInput
-                            placeholder="CPF"
-                            required
-                            value={clientForm.cpf}
-                            onChange={(value) => updateClientForm("cpf", value)}
-                          />
-                          <ContactInput
-                            placeholder="WhatsApp"
-                            required
-                            value={clientForm.whatsapp}
-                            onChange={(value) => updateClientForm("whatsapp", value)}
-                          />
-                        </div>
-                        <MulticredContactPicker value={clientForm.contactId}
-                          onChange={(contactId) => updateClientForm("contactId", contactId)} />
-                        <button
-                          className="mt-3 h-10 rounded bg-brand px-4 text-sm font-semibold text-white"
-                          onClick={() => void handleQuickClientSubmit()}
-                          type="button"
-                        >
-                          Salvar e selecionar
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="grid gap-3 md:grid-cols-2">
-                      {clients.map((client) => (
-                        <button
-                          key={client.id}
-                          className={clsx(
-                            "rounded border p-4 text-left transition hover:bg-slate-50",
-                            form.multicredClientId === client.id
-                              ? "border-brand bg-blue-50"
-                              : "border-line bg-white"
-                          )}
-                          onClick={() =>
-                            setForm((current) => ({
-                              ...current,
-                              ...proposalClientIdentity(client)
-                            }))
-                          }
-                          type="button"
-                        >
-                          <p className="font-bold">{client.name}</p>
-                          <p className="mt-1 text-sm text-slate-500">
-                            CPF {formatCpf(client.cpf)} -{" "}
-                            {client.whatsapp ?? client.phone ?? "sem telefone"}
-                          </p>
-                        </button>
-                      ))}
-                      {!clientsLoading && clients.length === 0 && (
-                        <div className="rounded border border-dashed border-line p-4 text-sm text-slate-500 md:col-span-2">
-                          Nenhum cliente encontrado. Cadastre rapidamente acima.
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="rounded border border-line bg-slate-50 p-4">
-                      <p className="text-xs font-semibold uppercase text-slate-500">
-                        Compatibilidade com contatos antigos
-                      </p>
-                      <select
-                        className="mt-2 h-10 w-full rounded border border-line bg-white px-3 text-sm outline-none"
-                        value={form.contactId}
-                        onChange={(event) =>
-                          setForm((current) => ({ ...current, contactId: event.target.value }))
-                        }
-                      >
-                        <option value="">Usar contato vinculado ao cliente</option>
-                        {contacts.map((contact) => (
-                          <option key={contact.id} value={contact.id}>
-                            {contact.name} - {contact.phone}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {proposalStep === 2 && (
-                  <ProductQuickSelect
-                    options={quickProducts}
-                    value={form.agreement}
-                    onChange={(value) =>
-                      setForm((current) => ({
-                        ...current,
-                        agreement: value,
-                        product: value || current.product,
-                        operation: value || current.operation
-                      }))
-                    }
-                  />
-                )}
-
-                {proposalStep === 3 && (
-                  <BankQuickSelect
-                    options={quickBanks}
-                    value={form.bank}
-                    onChange={(value) =>
-                      setForm((current) => ({ ...current, bank: value }))
-                    }
-                  />
-                )}
-
-                {proposalStep === 4 && (
-                  <div className="grid gap-3 md:grid-cols-3">
-                    <ContactInput
-                      placeholder="Operacao"
-                      value={form.operation}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, operation: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Numero da proposta"
-                      value={form.proposalNumber}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, proposalNumber: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Numero do contrato"
-                      value={form.contractNumber}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, contractNumber: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Valor financiado"
-                      value={form.financedAmount}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, financedAmount: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Valor liberado"
-                      value={form.releasedAmount}
-                      onChange={(value) =>
-                        setForm((current) => ({
-                          ...current,
-                          releasedAmount: value,
-                          amount: value
-                        }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Valor parcela"
-                      value={form.installmentAmount}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, installmentAmount: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Prazo"
-                      value={form.term}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, term: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Comissao prevista"
-                      value={form.commission}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, commission: value }))
-                      }
-                    />
-                    <ContactInput
-                      placeholder="Comissao recebida"
-                      value={form.commissionReceived}
-                      onChange={(value) =>
-                        setForm((current) => ({ ...current, commissionReceived: value }))
-                      }
-                    />
-                    <select
-                      className="h-10 rounded border border-line px-3 text-sm outline-none"
-                      value={form.status}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          status: event.target.value as ProposalStatus
-                        }))
-                      }
-                    >
-                      {statusOptions.map(([value, label]) => (
-                        <option key={value} value={value}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      className="h-10 rounded border border-line px-3 text-sm outline-none"
-                      value={form.assignedUserId}
-                      onChange={(event) =>
-                        setForm((current) => ({
-                          ...current,
-                          assignedUserId: event.target.value
-                        }))
-                      }
-                    >
-                      <option value="">Sem responsavel</option>
-                      {attendants.map((attendant) => (
-                        <option key={attendant.id} value={attendant.id}>
-                          {attendant.name}
-                        </option>
-                      ))}
-                    </select>
-                    <textarea
-                      className="min-h-24 rounded border border-line px-3 py-2 text-sm outline-none md:col-span-3"
-                      placeholder="Observacoes"
-                      value={form.notes}
-                      onChange={(event) =>
-                        setForm((current) => ({ ...current, notes: event.target.value }))
-                      }
-                    />
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between border-t border-line bg-slate-50 p-4">
-                <button
-                  className="h-10 rounded border border-line bg-white px-4 text-sm font-semibold disabled:opacity-40"
-                  disabled={proposalStep === 1}
-                  onClick={() =>
-                    setProposalStep((current) => Math.max(1, current - 1) as 1 | 2 | 3 | 4)
-                  }
-                  type="button"
-                >
-                  Voltar
-                </button>
-                {proposalStep < 4 ? (
-                  <button
-                    className="h-10 rounded bg-brand px-4 text-sm font-semibold text-white"
-                    onClick={() =>
-                      setProposalStep((current) => Math.min(4, current + 1) as 1 | 2 | 3 | 4)
-                    }
-                    type="button"
-                  >
-                    Proximo
-                  </button>
-                ) : (
-                  <button
-                    className="h-10 rounded bg-brand px-4 text-sm font-semibold text-white disabled:opacity-50"
-                    disabled={!selectedContactId && !form.multicredClientId}
-                  >
-                    Salvar proposta
-                  </button>
-                )}
-              </div>
-            </form>
-          </div>
-        )}
-
-        <div className="mt-5 rounded border border-line bg-slate-50 p-4">
-          <div className="grid gap-3 xl:grid-cols-[1.5fr_1fr_1fr_1fr]">
-            <label className="flex h-10 items-center gap-2 rounded border border-line bg-white px-3">
-              <Search className="h-4 w-4 text-slate-400" />
-              <input
-                className="w-full bg-transparent text-sm outline-none"
-                placeholder="Buscar por cliente, banco, CPF ou produto"
-                value={filters.search}
-                onChange={(event) =>
-                  onFiltersChange({ ...filters, search: event.target.value })
-                }
-              />
-            </label>
-            <select
-              className="h-10 rounded border border-line bg-white px-3 text-sm outline-none"
-              value={filters.period}
-              onChange={(event) => onFiltersChange({ ...filters, period: event.target.value })}
-            >
-              {periodOptions.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <select
-              className="h-10 rounded border border-line bg-white px-3 text-sm outline-none"
-              value={filters.assignedUserId}
-              onChange={(event) =>
-                onFiltersChange({ ...filters, assignedUserId: event.target.value })
-              }
-            >
-              <option value="">Todos os operadores</option>
-              {attendants.map((attendant) => (
-                <option key={attendant.id} value={attendant.id}>
-                  {attendant.name}
-                </option>
-              ))}
-            </select>
-            <select
-              className="h-10 rounded border border-line bg-white px-3 text-sm outline-none"
-              value={`${filters.sort}:${filters.direction}`}
-              onChange={(event) => {
-                const [sort, direction] = event.target.value.split(":");
-                onFiltersChange({ ...filters, sort, direction });
-              }}
-            >
-              <option value="date:desc">Mais recentes</option>
-              <option value="date:asc">Mais antigas</option>
-              <option value="value:desc">Maior valor</option>
-              <option value="value:asc">Menor valor</option>
-              <option value="bank:asc">Banco A-Z</option>
-              <option value="product:asc">Produto A-Z</option>
-              <option value="status:asc">Status A-Z</option>
-            </select>
-          </div>
-
-          {filters.period === "custom" && (
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <input
-                className="h-10 rounded border border-line bg-white px-3 text-sm outline-none"
-                type="date"
-                value={filters.from}
-                onChange={(event) => onFiltersChange({ ...filters, from: event.target.value })}
-              />
-              <input
-                className="h-10 rounded border border-line bg-white px-3 text-sm outline-none"
-                type="date"
-                value={filters.to}
-                onChange={(event) => onFiltersChange({ ...filters, to: event.target.value })}
-              />
-            </div>
-          )}
-
-          <div className="mt-4 space-y-3">
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Status</p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className={clsx(
-                    "rounded-full border px-3 py-1.5 text-xs font-semibold",
-                    !filters.status ? "border-brand bg-blue-50 text-brand" : "border-line bg-white"
-                  )}
-                  onClick={() => onFiltersChange({ ...filters, status: "" })}
-                  type="button"
-                >
-                  Todos
-                </button>
-                {statusOptions.map(([value, label]) => (
-                  <button
-                    key={value}
-                    className={clsx(
-                      "rounded-full border px-3 py-1.5 text-xs font-semibold",
-                      filters.status === value
-                        ? "border-brand bg-blue-50 text-brand"
-                        : "border-line bg-white text-slate-600"
-                    )}
-                    onClick={() => onFiltersChange({ ...filters, status: value })}
-                    type="button"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Produto</p>
-              <div className="flex flex-wrap gap-2">
-                {productFilters.map((product) => (
-                  <button
-                    key={product}
-                    className={clsx(
-                      "rounded-full border px-3 py-1.5 text-xs font-semibold",
-                      filters.product === product
-                        ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                        : "border-line bg-white text-slate-600"
-                    )}
-                    onClick={() =>
-                      onFiltersChange({
-                        ...filters,
-                        product: filters.product === product ? "" : product
-                      })
-                    }
-                    type="button"
-                  >
-                    {product}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <p className="mb-2 text-xs font-semibold uppercase text-slate-500">Banco</p>
-              <div className="flex flex-wrap gap-2">
-                {bankFilters.map((bank) => (
-                  <button
-                    key={bank}
-                    className={clsx(
-                      "rounded-full border px-3 py-1.5 text-xs font-semibold",
-                      filters.bank === bank
-                        ? "border-violet-300 bg-violet-50 text-violet-700"
-                        : "border-line bg-white text-slate-600"
-                    )}
-                    onClick={() =>
-                      onFiltersChange({
-                        ...filters,
-                        bank: filters.bank === bank ? "" : bank
-                      })
-                    }
-                    type="button"
-                  >
-                    {bank}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {editingProposalId && (
-          <form
-            aria-label="Editar proposta Multicred"
-            className="mt-5 grid gap-3 rounded border border-brand bg-teal-50 p-4 md:grid-cols-3"
-            onSubmit={handleEditSubmit}
-          >
-            <div className="md:col-span-3">
-              <p className="text-sm font-semibold text-brand">Editando proposta</p>
-              {proposalSubmitError && <p role="alert" className="text-sm text-rose-700">{proposalSubmitError}</p>}
-              <p className="text-xs text-slate-600">
-                Ajuste banco, produto, valores ou status e salve a alteracao.
-              </p>
-            </div>
-            <select
-              className="h-10 rounded border border-line px-3 text-sm outline-none md:col-span-3"
-              value={editForm.multicredClientId}
-              onChange={(event) =>
-                setEditForm((current) => ({
-                  ...current,
-                  multicredClientId: event.target.value
-                }))
-              }
-            >
-              <option value="">Sem cliente Multicred vinculado</option>
-              {clients.map((client) => (
-                <option key={client.id} value={client.id}>
-                  {client.name} - {formatCpf(client.cpf)}
-                </option>
-              ))}
-            </select>
-            <ContactInput
-              placeholder="Banco"
-              required
-              value={editForm.bank}
-              onChange={(value) =>
-                setEditForm((current) => ({ ...current, bank: value }))
-              }
-            />
-            <ContactInput
-              placeholder="Convenio"
-              required
-              value={editForm.agreement}
-              onChange={(value) =>
-                setEditForm((current) => ({ ...current, agreement: value }))
-              }
-            />
-            <ContactInput
-              placeholder="Produto"
-              required
-              value={editForm.product}
-              onChange={(value) =>
-                setEditForm((current) => ({ ...current, product: value }))
-              }
-            />
-            <ContactInput
-              placeholder="Valor da operacao"
-              required
-              value={editForm.amount}
-              onChange={(value) =>
-                setEditForm((current) => ({ ...current, amount: value }))
-              }
-            />
-            <ContactInput placeholder="Valor liberado" value={editForm.releasedAmount}
-              onChange={(value) => setEditForm((current) => ({ ...current, releasedAmount: value }))} />
-            <ContactInput
-              placeholder="Comissao"
-              required
-              value={editForm.commission}
-              onChange={(value) =>
-                setEditForm((current) => ({ ...current, commission: value }))
-              }
-            />
-            <select
-              className="h-10 rounded border border-line px-3 text-sm outline-none"
-              value={editForm.status}
-              onChange={(event) =>
-                setEditForm((current) => ({
-                  ...current,
-                  status: event.target.value as ProposalStatus
-                }))
-              }
-            >
-              {statusOptions.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            <select
-              className="h-10 rounded border border-line px-3 text-sm outline-none"
-              value={editForm.assignedUserId}
-              onChange={(event) =>
-                setEditForm((current) => ({
-                  ...current,
-                  assignedUserId: event.target.value
-                }))
-              }
-            >
-              <option value="">Sem responsavel</option>
-              {attendants.map((attendant) => (
-                <option key={attendant.id} value={attendant.id}>
-                  {attendant.name}
-                </option>
-              ))}
-            </select>
-            <button className="flex h-10 items-center justify-center gap-2 rounded bg-brand px-4 text-sm font-semibold text-white">
-              <Check className="h-4 w-4" />
-              Salvar alteracoes
-            </button>
-            <button
-              className="flex h-10 items-center justify-center gap-2 rounded border border-line bg-white px-4 text-sm font-semibold"
-              onClick={() => setEditingProposalId(null)}
-              type="button"
-            >
-              <X className="h-4 w-4" />
-              Cancelar edicao
-            </button>
-          </form>
-        )}
-
-        <div className="mt-5 overflow-hidden rounded border border-line bg-white">
-          <div className="hidden grid-cols-[1.4fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.9fr_0.7fr] bg-slate-50 px-4 py-3 text-xs font-semibold uppercase text-slate-500 xl:grid">
-            <span>Cliente</span>
-            <span>Produto</span>
-            <span>Banco</span>
-            <span>Valores</span>
-            <span>Comissao</span>
-            <span>Status</span>
-            <span>Responsavel</span>
-            <span>Acoes</span>
-          </div>
-          <div className="divide-y divide-line">
-            {proposals.map((proposal) => (
-              <div
-                key={proposal.id}
-                className={clsx(
-                  "grid cursor-pointer gap-3 px-4 py-4 text-sm transition hover:bg-slate-50 xl:grid-cols-[1.4fr_1fr_0.9fr_0.9fr_0.8fr_0.9fr_0.9fr_0.7fr]",
-                  editingProposalId === proposal.id && "bg-teal-50"
-                )}
-                onClick={() => setSelectedProposal(proposal)}
-              >
-                <div>
-                  <p className="font-semibold">
-                    {proposal.multicredClient?.name ?? proposal.contact.name}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {proposal.multicredClient
-                      ? `${proposal.multicredClient.whatsapp ?? proposal.multicredClient.phone ?? proposal.contact.phone} - ${formatCpf(proposal.multicredClient.cpf)}`
-                      : `${proposal.contact.phone} ${
-                          proposal.contact.cpf ? `- ${proposal.contact.cpf}` : ""
-                        }`}
-                  </p>
-                  {proposal.multicredClient && (
-                    <p className="mt-1 text-xs text-slate-500">
-                      Contato CRM: {proposal.contact.name}
-                    </p>
-                  )}
-                  <p className="mt-1 text-xs text-slate-500">
-                    Criada {formatRelativeDate(proposal.createdAt)}
-                  </p>
-                </div>
-                <div>
-                  <p className="font-medium">{proposal.product}</p>
-                  <p className="text-xs text-slate-500">
-                    {proposal.operation || proposal.agreement}
-                  </p>
-                  {proposal.proposalNumber && (
-                    <p className="text-xs text-slate-500">Prop. {proposal.proposalNumber}</p>
-                  )}
-                </div>
-                <div>
-                  <p>{proposal.bank}</p>
-                  {proposal.contractNumber && (
-                    <p className="text-xs text-slate-500">Contrato {proposal.contractNumber}</p>
-                  )}
-                  <p className="text-xs text-slate-500">Prazo {proposal.term ?? "-"}x</p>
-                </div>
-                <div>
-                  <p className="font-semibold">
-                    {formatCurrency(proposal.releasedAmount ?? proposal.amount)}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    Parcela {proposal.installmentAmount ? formatCurrency(proposal.installmentAmount) : "-"}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs text-slate-500">
-                    Prev. {formatCurrency(proposal.commission)}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    Rec. {proposal.commissionReceived ? formatCurrency(proposal.commissionReceived) : "-"}
-                  </p>
-                </div>
-                <select
-                  className={clsx(
-                    "h-9 rounded border px-2 text-xs font-semibold outline-none",
-                    ["PAID", "APPROVED"].includes(proposal.status) &&
-                      "border-emerald-200 bg-emerald-50 text-emerald-700",
-                    ["FORMALIZING", "ANALYSIS", "TYPED"].includes(proposal.status) &&
-                      "border-amber-200 bg-amber-50 text-amber-700",
-                    proposal.status === "CANCELED" && "border-rose-200 bg-rose-50 text-rose-700",
-                    ["REWORK", "PENDING", "REJECTED"].includes(proposal.status) &&
-                      "border-orange-200 bg-orange-50 text-orange-700",
-                    ["DRAFT", "NEW"].includes(proposal.status) &&
-                      "border-line bg-white text-slate-700"
-                  )}
-                  value={proposal.status}
-                  onChange={(event) =>
-                    void onUpdateProposal(proposal.id, {
-                      status: event.target.value as ProposalStatus
-                    })
-                  }
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  {statusOptions.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className="h-9 rounded border border-line bg-white px-2 text-xs font-semibold outline-none"
-                  value={proposal.assignedUserId ?? ""}
-                  onChange={(event) =>
-                    void onUpdateProposal(proposal.id, {
-                      assignedUserId: event.target.value || null
-                    })
-                  }
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <option value="">Sem responsavel</option>
-                  {attendants.map((attendant) => (
-                    <option key={attendant.id} value={attendant.id}>
-                      {attendant.name}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex items-center gap-2">
-                  <button
-                    className="grid h-9 w-9 place-items-center rounded border border-line text-slate-600 hover:bg-slate-50"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      startEdit(proposal);
-                    }}
-                    title="Editar proposta"
-                    type="button"
-                  >
-                    <Edit3 className="h-4 w-4" />
-                  </button>
-                  <button
-                    className="grid h-9 w-9 place-items-center rounded border border-rose-200 text-rose-600 hover:bg-rose-50"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (window.confirm("Remover esta proposta da esteira?")) {
-                        void onDeleteProposal(proposal.id);
-                      }
-                    }}
-                    title="Remover proposta"
-                    type="button"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-            {!loading && proposals.length === 0 && (
-              <div className="p-6 text-sm text-slate-500">
-                Nenhuma proposta encontrada.
-              </div>
-            )}
-          </div>
-        </div>
-      </section>
-      )}
-      {selectedProposal && (
-        <div className="fixed inset-0 z-40 bg-slate-950/20" onClick={() => setSelectedProposal(null)}>
-          <aside
-            className="ml-auto flex h-full w-full max-w-xl flex-col bg-white shadow-2xl"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="border-b border-line p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold uppercase text-brand">
-                    Detalhe da proposta
-                  </p>
-                  <h3 className="mt-1 text-xl font-bold">
-                    {selectedProposal.multicredClient?.name ?? selectedProposal.contact.name}
-                  </h3>
-                  <p className="text-sm text-slate-500">
-                    CPF{" "}
-                    {formatCpf(
-                      selectedProposal.multicredClient?.cpf ??
-                        selectedProposal.contact.cpf ??
-                        ""
-                    )}{" "}
-                    - {selectedProposal.multicredClient?.whatsapp ??
-                      selectedProposal.multicredClient?.phone ??
-                      selectedProposal.contact.phone}
-                  </p>
-                </div>
-                <button
-                  className="grid h-10 w-10 place-items-center rounded-full border border-line text-slate-500 hover:bg-slate-50"
-                  onClick={() => setSelectedProposal(null)}
-                  type="button"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded border border-line p-4">
-                  <p className="text-xs uppercase text-slate-500">Produto</p>
-                  <p className="mt-1 font-bold">{selectedProposal.product}</p>
-                  <p className="text-sm text-slate-500">
-                    {selectedProposal.operation || selectedProposal.agreement}
-                  </p>
-                </div>
-                <div className="rounded border border-line p-4">
-                  <p className="text-xs uppercase text-slate-500">Banco</p>
-                  <p className="mt-1 font-bold">{selectedProposal.bank}</p>
-                  <p className="text-sm text-slate-500">
-                    Contrato {selectedProposal.contractNumber ?? "-"}
-                  </p>
-                </div>
-                <div className="rounded border border-line p-4">
-                  <p className="text-xs uppercase text-slate-500">Valor liberado</p>
-                  <p className="mt-1 font-bold">
-                    {formatCurrency(selectedProposal.releasedAmount ?? selectedProposal.amount)}
-                  </p>
-                  <p className="text-sm text-slate-500">
-                    Parcela{" "}
-                    {selectedProposal.installmentAmount
-                      ? formatCurrency(selectedProposal.installmentAmount)
-                      : "-"}
-                  </p>
-                </div>
-                <div className="rounded border border-line p-4">
-                  <p className="text-xs uppercase text-slate-500">Status atual</p>
-                  <p className="mt-1 font-bold">
-                    {proposalStatusLabels[selectedProposal.status]}
-                  </p>
-                  <p className="text-sm text-slate-500">
-                    Resp. {selectedProposal.assignedUser?.name ?? "Sem responsavel"}
-                  </p>
-                </div>
-              </div>
-
-              {selectedProposal.multicredClient && (
-                <div className="rounded border border-line p-4">
-                  <p className="font-bold">Dados bancarios do cliente</p>
-                  <div className="mt-3 grid gap-2 text-sm text-slate-600 sm:grid-cols-2">
-                    <span>Banco: {selectedProposal.multicredClient.bank ?? "-"}</span>
-                    <span>Agencia: {selectedProposal.multicredClient.agency ?? "-"}</span>
-                    <span>Conta: {selectedProposal.multicredClient.account ?? "-"}</span>
-                    <span>Pix: {selectedProposal.multicredClient.pixKey ?? "-"}</span>
-                  </div>
-                </div>
-              )}
-
-              <div className="rounded border border-line p-4">
-                <p className="font-bold">Observacoes</p>
-                <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">
-                  {selectedProposal.notes || "Nenhuma observacao registrada."}
-                </p>
-              </div>
-
-              <div className="rounded border border-line p-4">
-                <p className="font-bold">Historico da proposta</p>
-                <div className="mt-4 space-y-4">
-                  {(selectedProposal.history ?? []).length > 0 ? (
-                    selectedProposal.history?.map((event) => (
-                      <div key={event.id} className="border-l-2 border-brand pl-3">
-                        <p className="text-xs text-slate-500">
-                          {new Date(event.createdAt).toLocaleString("pt-BR")}
-                          {event.user ? ` - ${event.user.name}` : ""}
-                        </p>
-                        <p className="font-semibold">{event.title}</p>
-                        {event.detail && (
-                          <p className="text-sm text-slate-600">{event.detail}</p>
-                        )}
-                      </div>
-                    ))
-                  ) : (
-                    <p className="text-sm text-slate-500">
-                      Historico ainda nao registrado para esta proposta.
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          </aside>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function Canais({

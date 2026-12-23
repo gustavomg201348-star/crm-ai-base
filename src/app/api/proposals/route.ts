@@ -7,6 +7,7 @@ import { publicErrorResponse } from "@/lib/http-error-response";
 import { requireCompanyAdmin } from "@/lib/permissions";
 import { isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 import { safeLogError } from "@/lib/safe-logger";
+import { readMulticredPage, multicredPagination } from "@/lib/multicred-pagination";
 import {
   isProposalStatus,
   mapProposal,
@@ -47,8 +48,11 @@ function parsePeriodRange(period?: string | null, from?: string | null, to?: str
   }
 
   if (period === "custom") {
-    const fromDate = from ? new Date(from) : null;
-    const toDate = to ? new Date(to) : null;
+    // Date inputs represent local calendar days, not UTC instants.
+    const calendarDate = (value: string) =>
+      new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    const fromDate = from ? calendarDate(from) : null;
+    const toDate = to ? calendarDate(to) : null;
     return {
       ...(fromDate && !Number.isNaN(fromDate.getTime()) ? { gte: startOfDay(fromDate) } : {}),
       ...(toDate && !Number.isNaN(toDate.getTime()) ? { lte: endOfDay(toDate) } : {})
@@ -76,6 +80,11 @@ function buildProposalWhere(
   searchParams: NextRequest["nextUrl"]["searchParams"]
 ): Prisma.ProposalWhereInput {
   const search = searchParams.get("search")?.trim();
+  const cpfSearch = search && /^\d[\d.\-\s]*$/.test(search) ? search.replace(/\D/g, "") : search;
+  const searchText = (value: string | undefined) => ({
+    contains: value,
+    ...(process.env.DATABASE_URL?.startsWith("postgres") ? { mode: "insensitive" as const } : {})
+  });
   const status = searchParams.get("status")?.trim();
   const product = searchParams.get("product")?.trim();
   const bank = searchParams.get("bank")?.trim();
@@ -96,14 +105,16 @@ function buildProposalWhere(
     ...(search
       ? {
           OR: [
-            { bank: { contains: search } },
-            { agreement: { contains: search } },
-            { product: { contains: search } },
+            { bank: searchText(search) },
+            { agreement: searchText(search) },
+            { product: searchText(search) },
+            { contractNumber: searchText(search) },
+            { proposalNumber: searchText(search) },
             {
               multicredClient: {
                 OR: [
-                  { name: { contains: search } },
-                  { cpf: { contains: search } },
+                  { name: searchText(search) },
+                  { cpf: { contains: cpfSearch } },
                   { phone: { contains: search } },
                   { whatsapp: { contains: search } }
                 ]
@@ -112,9 +123,9 @@ function buildProposalWhere(
             {
               contact: {
                 OR: [
-                  { name: { contains: search } },
+                  { name: searchText(search) },
                   { phone: { contains: search } },
-                  { cpf: { contains: search } }
+                  { cpf: { contains: cpfSearch } }
                 ]
               }
             }
@@ -230,14 +241,11 @@ export async function GET(request: NextRequest) {
     const blocked = requireCompanyAdmin(session);
     if (blocked) return blocked;
 
+    let pageRequest: ReturnType<typeof readMulticredPage>;
+    try { pageRequest = readMulticredPage(request.nextUrl.searchParams); }
+    catch { return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 }); }
     const where = buildProposalWhere(session.companyId, request.nextUrl.searchParams);
     const orderBy = buildOrderBy(request.nextUrl.searchParams);
-    const proposals = await prisma.proposal.findMany({
-      where,
-      include: proposalInclude,
-      orderBy,
-      take: 100
-    });
 
     const metricRows = await prisma.proposal.findMany({
       where,
@@ -253,9 +261,17 @@ export async function GET(request: NextRequest) {
       }
     });
 
+    const pagination = pageRequest ? multicredPagination(pageRequest, metricRows.length) : null;
+    const proposals = await prisma.proposal.findMany({
+      where, include: proposalInclude, orderBy: [orderBy, { id: "desc" }],
+      take: pagination?.pageSize ?? 100,
+      ...(pagination ? { skip: (pagination.page - 1) * pagination.pageSize } : {})
+    });
+
     return NextResponse.json({
       proposals: proposals.map(mapProposal),
-      metrics: buildMetrics(metricRows)
+      metrics: buildMetrics(metricRows),
+      ...(pagination ? { pagination } : {})
     });
   } catch (error) {
     const session = await getSessionFromRequest(request);
