@@ -51,7 +51,7 @@ test("quick registration clears the previous full-editor target before sharing f
   walk(ast); assert.equal(verified, 1);
   for (const name of ["startNewClient", "startEditClient"]) {
     const bodies: string[] = [];
-    function find(node: ts.Node) { if (ts.isFunctionDeclaration(node) && node.name?.text === name) bodies.push(node.body!.getText(ast)); ts.forEachChild(node, find); }
+    const find = (node: ts.Node) => { if (ts.isFunctionDeclaration(node) && node.name?.text === name) bodies.push(node.body!.getText(ast)); ts.forEachChild(node, find); };
     find(ast); assert.equal(bodies.length, 1); assert(bodies[0].includes("setQuickClientOpen(false)"));
   }
 });

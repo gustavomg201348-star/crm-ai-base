@@ -115,6 +115,13 @@ Additional observed results:
 - An added integration fixture initially created proposals before an older test
   asserting zero proposals; it was moved after those original scenarios. All
   original assertions and timeouts were preserved. No retries were introduced.
+- CI 51333957148 passed both jobs for 293f3fa. CI 51336783009 passed PostgreSQL
+  but failed Verify at TS1252 for ce8f808: the added AST test declared a function
+  inside a loop block, incompatible with strict ES5. The same error was reproduced
+  locally. Only that declaration was changed to a function expression; assertions,
+  compiler target, production code and timeouts were unchanged. Tests, verify and
+  build were rerun sequentially after finalizing all source files. A new commit
+  runs fresh complete CI; the failed execution is not being manually rerun.
 
 Reproduce fixture setup with `scripts/multicred-functional-fixture.ts`, an explicit
 synthetic password and a new `MULTICRED_FUNCTIONAL_RUN` value. The script rejects
