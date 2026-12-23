@@ -4995,6 +4995,8 @@ export default function Home() {
             <TagsSettingsPage
               renderTag={tag => <TagBadge tag={tag} />}
               formatDate={formatRelativeDate}
+              canExport={userIsAdmin(session)}
+              onRefreshTags={loadSettingsTags}
               tags={settingsTags}
               loading={tagsLoading}
               onCreateTag={handleCreateTag}
