@@ -188,11 +188,13 @@ function ProductQuickSelect({
 function BankQuickSelect({
   options,
   value,
-  onChange
+  onChange,
+  onSelect
 }: {
   options: string[];
   value: string;
   onChange: (value: string) => void;
+  onSelect: () => void;
 }) {
   const isKnown = options.includes(value);
   return (
@@ -201,7 +203,10 @@ function BankQuickSelect({
       options={options}
       value={isKnown ? value : value ? "Outros" : ""}
       otherValue={isKnown ? "" : value}
-      onChange={(next) => onChange(next === "Outros" ? "" : next)}
+      onChange={(next) => {
+        onChange(next === "Outros" ? "" : next);
+        if (next !== "Outros") onSelect();
+      }}
       onOtherChange={onChange}
     />
   );
@@ -443,9 +448,13 @@ export function Multicred({
     />
   );
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (proposalSavingRef.current || (!selectedContactId && !form.multicredClientId)) return;
+  async function handleSaveProposal(event: React.MouseEvent<HTMLButtonElement>) {
+    if (
+      proposalStep !== 4 ||
+      proposalSavingRef.current ||
+      (!selectedContactId && !form.multicredClientId) ||
+      !event.currentTarget.form?.reportValidity()
+    ) return;
     proposalSavingRef.current = true;
     setProposalSaving(true);
     try {
@@ -1202,7 +1211,7 @@ export function Multicred({
             >
               <form
                 className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-line bg-white shadow-2xl"
-                onSubmit={handleSubmit}
+                onSubmit={(event) => event.preventDefault()}
               >
                 <div className="flex items-start justify-between border-b border-line p-5">
                   <div>
@@ -1408,6 +1417,7 @@ export function Multicred({
                       options={quickBanks}
                       value={form.bank}
                       onChange={(value) => setForm((current) => ({ ...current, bank: value }))}
+                      onSelect={() => setProposalStep(4)}
                     />
                   )}
 
@@ -1536,6 +1546,7 @@ export function Multicred({
                   </button>
                   {proposalStep < 4 ? (
                     <button
+                      key="next-step"
                       className="h-10 rounded bg-brand px-4 text-sm font-semibold text-white"
                       onClick={() =>
                         setProposalStep((current) => Math.min(4, current + 1) as 1 | 2 | 3 | 4)
@@ -1546,8 +1557,11 @@ export function Multicred({
                     </button>
                   ) : (
                     <button
+                      key="save-proposal"
                       className="h-10 rounded bg-brand px-4 text-sm font-semibold text-white disabled:opacity-50"
                       disabled={proposalSaving || (!selectedContactId && !form.multicredClientId)}
+                      onClick={(event) => void handleSaveProposal(event)}
+                      type="button"
                     >
                       Salvar proposta
                     </button>

@@ -57,6 +57,12 @@ jobs:
       - name: Validate Multicred explicit contact selection and client switches
         run: node --unhandled-rejections=strict --import tsx --test src/lib/multicred-form-identity.test.ts
 
+      - name: Validate Multicred proposal wizard in desktop and mobile browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/multicred-wizard-browser" --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          node "$RUNNER_TEMP/multicred-wizard-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/multicred-wizard-browser/node_modules/playwright" node --unhandled-rejections=strict scripts/test-multicred-proposal-wizard.cjs
+
       - name: Validate OpenCredit Foundation A unit tests
         run: npx --yes tsx@4.20.6 src/lib/opencredit-webhook.test.ts
 
