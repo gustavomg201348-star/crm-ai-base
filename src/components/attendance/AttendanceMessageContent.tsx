@@ -1,42 +1,61 @@
-import { useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import NextImage from "next/image";
 import clsx from "clsx";
 import { Download, FileText, Mic } from "lucide-react";
 import type { ConversationMessageRow } from "./attendance-message";
+import { probeHistoricalMedia } from "@/lib/historical-media-client";
 
-export function AttendanceMessageContent({ item, side }: { item: ConversationMessageRow; side: "left" | "right" }) {
+export function AttendanceMessageContent({ item, side, conversationId }: { item: ConversationMessageRow; side: "left" | "right"; conversationId?: string }) {
+  const historicalUrl = item.historicalConversation && item.mediaId && conversationId
+    ? `/api/messages/${encodeURIComponent(item.id)}/media?conversationId=${encodeURIComponent(conversationId)}` : null;
+  const mediaUrl = item.historicalConversation ? historicalUrl : item.mediaUrl;
+  const hasMediaId = !item.historicalConversation && Boolean(item.mediaId);
+  const historicalMedia = item.historicalConversation && (
+    item.historicalMediaUnavailable || ["audio", "image", "video", "document"].includes(item.type ?? "") ||
+    /^(audio|image|video)\//i.test(item.mimeType ?? "") || isDocumentMimeType(item.mimeType) ||
+    item.type === "template" && Boolean(item.mediaUrl || item.historicalMediaUnavailable)
+  );
+  if (historicalMedia && !historicalUrl) {
+    return <div className="space-y-1"><p>Mídia antiga indisponível.</p>
+      {item.fileName && <p>{item.fileName}</p>}{item.body && <p>{item.body}</p>}</div>;
+  }
   return (
     <>
       {item.type === "audio" || item.mimeType?.startsWith("audio/") ? (
         <AudioMessage
           messageId={item.id}
           body={item.body}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
+          historical={Boolean(item.historicalConversation)}
           side={side}
         />
       ) : item.type === "image" || item.mimeType?.startsWith("image/") ? (
         <ImageMessage
           messageId={item.id}
           body={item.body}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
+          historical={Boolean(item.historicalConversation)}
           side={side}
         />
+      ) : item.type === "video" || item.mimeType?.startsWith("video/") ? (
+        item.historicalConversation ? <VideoMessage body={item.body} source={historicalUrl ?? ""} />
+          : <video controls preload="metadata" src={mediaUrl || (hasMediaId ? `/api/messages/${encodeURIComponent(item.id)}/media` : undefined)} />
       ) : item.type === "document" || isDocumentMimeType(item.mimeType) ? (
-        <DocumentMessage
+        item.historicalConversation && historicalUrl ? <HistoricalDocumentMessage body={item.body} fileName={item.fileName} mimeType={item.mimeType} source={historicalUrl} /> : <DocumentMessage
           messageId={item.id}
           body={item.body}
           fileName={item.fileName}
           mimeType={item.mimeType}
-          mediaUrl={item.mediaUrl}
-          hasMediaId={Boolean(item.mediaId)}
+          mediaUrl={mediaUrl}
+          hasMediaId={hasMediaId}
           side={side}
         />
       ) : item.type === "template" ? (
         <TemplateMessage
           body={item.body}
-          mediaUrl={item.mediaUrl}
+          mediaUrl={mediaUrl}
           templateName={item.templateName}
           templateLanguage={item.templateLanguage}
           templateVariables={item.templateVariables}
@@ -49,17 +68,44 @@ export function AttendanceMessageContent({ item, side }: { item: ConversationMes
   );
 }
 
+function HistoricalDocumentMessage({ body, fileName, mimeType, source }: { body: string; fileName?: string | null; mimeType?: string | null; source: string }) {
+  const [state, setState] = useState<"idle" | "loading" | "ready" | "unavailable">("idle");
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => { setState("idle"); return () => { controller.current?.abort(); }; }, [source]);
+  const check = async () => {
+    controller.current?.abort();
+    const active = new AbortController(); controller.current = active; setState("loading");
+    try { const available = await probeHistoricalMedia(source, active.signal);
+      if (!active.signal.aborted) setState(available ? "ready" : "unavailable");
+    } catch { if (!active.signal.aborted) setState("unavailable"); }
+  };
+  const beforeOpen = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (state !== "ready") { event.preventDefault(); if (state !== "loading") void check(); }
+  };
+  const name = resolveDocumentName({ fileName, body, mimeType });
+  return <div className="w-full max-w-sm space-y-2 rounded-2xl border border-slate-200 bg-white p-3 text-sm text-slate-800">
+    <p className="font-bold">{name}</p>{body && <p>{body}</p>}
+    {state === "unavailable" && <p role="status">Mídia antiga indisponível.</p>}
+    <div className="flex gap-3"><a href={source} onClick={beforeOpen} target="_blank" rel="noreferrer">Abrir</a>
+      <a href={`${source}&download=1`} onClick={beforeOpen} download={name}>Baixar</a></div>
+    {state === "loading" && <p role="status">Verificando…</p>}
+    {state === "ready" && <p role="status">Documento disponível. Selecione Abrir ou Baixar.</p>}
+  </div>;
+}
+
 function AudioMessage({
   messageId,
   body,
   mediaUrl,
   hasMediaId,
+  historical,
   side
 }: {
   messageId: string;
   body: string;
   mediaUrl?: string | null;
   hasMediaId: boolean;
+  historical: boolean;
   side: "left" | "right";
 }) {
   const [failed, setFailed] = useState(false);
@@ -93,7 +139,7 @@ function AudioMessage({
           src={sourceUrl}
           onError={() => setFailed(true)}
         />
-      ) : (
+      ) : historical && failed ? <p role="status">Mídia antiga indisponível.</p> : (
         <a
           className={clsx(
             "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
@@ -123,12 +169,14 @@ function ImageMessage({
   body,
   mediaUrl,
   hasMediaId,
+  historical,
   side
 }: {
   messageId: string;
   body: string;
   mediaUrl?: string | null;
   hasMediaId: boolean;
+  historical: boolean;
   side: "left" | "right";
 }) {
   const [failed, setFailed] = useState(false);
@@ -164,7 +212,7 @@ function ImageMessage({
               : "border-slate-200 bg-white text-slate-700 shadow-sm"
           )}
         >
-          Imagem recebida
+          {historical && failed ? "Mídia antiga indisponível." : "Imagem recebida"}
         </div>
       )}
 
@@ -174,7 +222,7 @@ function ImageMessage({
         </p>
       )}
 
-      {sourceUrl && failed && (
+      {sourceUrl && failed && !historical && (
         <a
           className={clsx(
             "inline-flex rounded-full px-3 py-1.5 text-xs font-bold",
@@ -191,6 +239,12 @@ function ImageMessage({
       )}
     </div>
   );
+}
+function VideoMessage({ body, source }: { body: string; source: string }) {
+  const [failed, setFailed] = useState(false);
+  return <div className="space-y-2">{failed ? <p role="status">Mídia antiga indisponível.</p>
+    : <video controls preload="metadata" src={source || undefined} onError={() => setFailed(true)} />}
+    {body && <p>{body}</p>}</div>;
 }
 function isDocumentMimeType(mimeType?: string | null) {
   if (!mimeType) return false;
@@ -251,7 +305,8 @@ function DocumentMessage({
   side: "left" | "right";
 }) {
   const sourceUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media` : "");
-  const downloadUrl = mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
+  const downloadUrl = mediaUrl?.startsWith("/api/messages/") && mediaUrl.includes("?conversationId=")
+    ? `${mediaUrl}&download=1` : mediaUrl || (hasMediaId ? `/api/messages/${messageId}/media?download=1` : "");
   const displayName = resolveDocumentName({ fileName, body, mimeType });
   const documentLabel = getDocumentLabel(mimeType);
   const isPdf = mimeType?.toLowerCase() === "application/pdf" || displayName.toLowerCase().endsWith(".pdf");

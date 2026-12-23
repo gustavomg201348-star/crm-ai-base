@@ -92,7 +92,10 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/conversation-list.test.ts src/lib/conversation-list-pagination.test.ts src/app/components/conversations/ConversationList.test.ts src/lib/conversation-access-control.test.ts
 
       - name: Validate strict scoped message history cursors
-        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts src/components/attendance/historical-media-failure.test.ts src/lib/historical-media-client.test.ts
+
+      - name: Validate historical media and reply authorization
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/historical-conversation-access.test.ts src/lib/historical-media-route.test.ts
 
       - name: Validate separate durable media intentions without changing text intentions
         run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts src/components/attendance/attendance-image-input.test.ts
@@ -237,6 +240,9 @@ jobs:
 
       - name: Validate exact and alternate contact phone identity
         run: node --unhandled-rejections=strict --import tsx --test src/lib/contacts.test.ts src/lib/phone-normalization.service.test.ts
+
+      - name: Validate tag contact export workbook and phone normalization
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/tag-contact-export.test.ts
 
       - name: Validate contact import boundaries and campaign integration
         run: npx --yes tsx@4.20.6 --test src/lib/contact-import.service.test.ts src/lib/contact-import-confirm-handler.test.ts src/lib/contact-import-upload.test.ts src/lib/contact-import-preview-security.test.ts src/lib/campaigns.test.ts src/lib/campaign-template-recipient-variables.test.ts
@@ -645,6 +651,11 @@ jobs:
 
       - name: Validate team, platform privilege boundaries, protected tags and contextual settings
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx src/lib/settings-team-postgres.integration.ts
+        env:
+          OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
+
+      - name: Validate dynamic tag export, tenant isolation and large workbooks
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/tag-contact-export-postgres.integration.ts
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
 

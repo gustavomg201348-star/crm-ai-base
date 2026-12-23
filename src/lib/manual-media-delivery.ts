@@ -10,7 +10,8 @@ import { resolveChannelAccessToken } from "./channel-secrets";
 import { readMetaMessageId, sendMetaMediaMessage, uploadMetaMedia, type MetaMediaType } from "./meta-whatsapp";
 import { allowedMediaTypes, maxMediaSize, normalizeMimeType, prepareMediaForMeta, resolveMetaMediaType } from "./whatsapp-media.service";
 import { validSendIntentId } from "./manual-text-delivery";
-import { resolveOutboundReplyContext, type OutboundReplyContext } from "./outbound-message-reply";
+import { InvalidMessageReplyError, resolveOutboundReplyContext, type OutboundReplyContext } from "./outbound-message-reply";
+import { resolveHistoricalReply } from "./historical-conversation-access";
 import { createActivity } from "./activities";
 import { conversationResponseInclude, mapConversationResponse } from "./conversations";
 import { createOutboundOperationService } from "./outbound-operation.service";
@@ -82,9 +83,14 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       await requireCltHumanSend(tx, { companyId: c.contact.companyId, channelId: channel.id, conversationId: c.id }, actor.id);
       const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: c.id } });
       if (authority?.state === "CHATBOT") deny("CONFLICT");
-      const reply = await resolveOutboundReplyContext({ replyToMessageId: input.replyToMessageId, companyId: input.session.companyId,
+      let reply: OutboundReplyContext | null;
+      try { reply = await resolveOutboundReplyContext({ replyToMessageId: input.replyToMessageId, companyId: input.session.companyId,
         conversationId: c.id, channelId: c.channelId, findSource: ({ messageId, companyId, conversationId, channelId }) => tx.message.findFirst({
-          where: { id: messageId, conversationId, conversation: { channelId, contact: { companyId } } }, include: { conversation: { include: { contact: true } } } }) });
+          where: { id: messageId, conversationId, conversation: { channelId, contact: { companyId } } }, include: { conversation: { include: { contact: true } } } }) }); }
+      catch (error) {
+        if (!(error instanceof InvalidMessageReplyError) || !input.replyToMessageId) throw error;
+        reply = await resolveHistoricalReply(tx, actor as SessionUser, { ...c, companyId: c.contact.companyId }, input.replyToMessageId);
+      }
       const snapshot: Snapshot = { receiptProtocol: 1, status: c.status, agentId: c.agentId, authority: authority ? { id: authority.id, generation: String(authority.generation) } : null, reply };
       const target = digest(destination), binding = channelDigest(channel);
       return tx.manualMediaSendIntent.create({ data: { companyId: input.session.companyId, actorUserId: actor.id, intentId: input.intentId as string,
@@ -169,7 +175,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       if (!["ACCEPTED", "COMPLETED"].includes(current.status)) deny("MEDIA_SEND_UNCERTAIN");
       if (current.status === "ACCEPTED") {
         const snapshot = JSON.parse(current.snapshot) as Snapshot, reply = snapshot.reply;
-        if (reply?.fields.replyToMessageId && !await tx.message.findFirst({ where: { id: reply.fields.replyToMessageId, conversationId: c.id } })) reply.fields.replyToMessageId = null;
+        if (reply?.fields.replyToMessageId && !await tx.message.findFirst({ where: { id: reply.fields.replyToMessageId, conversation: { contactId: c.contactId, channelId: c.channelId, contact: { companyId: current.companyId }, OR: [{ id: c.id }, { status: "RESOLVED", createdAt: { lte: c.createdAt } }] } } })) reply.fields.replyToMessageId = null;
         const labels: Record<string, string> = { audio: "Audio", image: "Imagem", video: "Video", document: "Arquivo" };
         const label = labels[current.mediaType!] ?? "Arquivo";
         const body = current.caption || `[${label}: ${current.preparedFileName}]`, sentAt = current.dispatchStartedAt!;
@@ -337,6 +343,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
           const channel = await tx.channel.findFirstOrThrow({ where: { id: row.channelId, companyId: row.companyId, provider: "meta", type: "whatsapp" } });
           if (channelDigest(channel) !== row.channelDigest || !channel.phoneNumberId) deny("MEDIA_BINDING_CHANGED");
           if (!resolveConversationChannelId(c) && await tx.channel.count({ where: { companyId: row.companyId, provider: "meta", type: "whatsapp", status: { in: ["ACTIVE", "CONNECTED"] } } }) !== 1) deny("MEDIA_BINDING_CHANGED");
+          if (snapshot.reply?.historical && database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "ConversationAuthority" WHERE "companyId"=${row.companyId} AND "channelId"=${row.channelId} AND "conversationId"=${row.conversationId} FOR UPDATE`;
           await requireCltHumanSend(tx, { companyId: row.companyId, channelId: row.channelId, conversationId: row.conversationId }, row.actorUserId);
           const authority = await tx.conversationAuthority.findUnique({ where: { conversationId: row.conversationId } });
           const native = await tx.outboundOperation.findUnique({ where: { companyId_channelId_logicalKey: { companyId: row.companyId, channelId: row.channelId, logicalKey: nativeKey(row) } } });
@@ -345,6 +352,12 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
           const accessToken = resolveChannelAccessToken(channel.accessToken, { channelId: channel.id });
           if (!accessToken) deny("MEDIA_BINDING_CHANGED");
           if (input.signal?.aborted || input.authorize && !await input.authorize(tx)) deny("FORBIDDEN", 403);
+          if (snapshot.reply?.historical) {
+            if (!input.authorize || !snapshot.reply.fields.replyToMessageId) deny("FORBIDDEN", 403);
+            if (database.provider === "postgresql") await tx.$queryRaw`SELECT m.id FROM "Message" m JOIN "Conversation" c ON c.id=m."conversationId" JOIN "Contact" p ON p.id=c."contactId" WHERE m.id=${snapshot.reply.fields.replyToMessageId} AND p."companyId"=${row.companyId} FOR SHARE OF m,c`;
+            const refreshed = await resolveHistoricalReply(tx, input.session, { ...c, companyId: c.contact.companyId }, snapshot.reply.fields.replyToMessageId);
+            if (refreshed.contextMessageId !== snapshot.reply.contextMessageId) deny("FORBIDDEN", 403);
+          }
           if (input.signal?.aborted) deny("FORBIDDEN", 403);
           const admittedWitness = await operationalWitness(tx, row);
           invoked = true;

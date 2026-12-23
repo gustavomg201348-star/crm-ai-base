@@ -1,5 +1,13 @@
 import { Prisma } from "@prisma/client";
 
+export function isTransientInboundDatabaseError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientInitializationError)
+    return ["P1001", "P1002", "P1017"].includes(error.errorCode ?? "");
+  return error instanceof Prisma.PrismaClientKnownRequestError &&
+    (["P1001", "P1002", "P1008", "P1017", "P2024", "P2028", "P2034"].includes(error.code) ||
+      error.code === "P2010" && ["40001", "40P01", "55P03"].includes(String(error.meta?.code)));
+}
+
 export function isPrismaKnownRequestError(
   error: unknown,
   code?: string

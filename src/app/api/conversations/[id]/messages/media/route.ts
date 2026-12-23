@@ -7,6 +7,7 @@ import { publicErrorResponse } from "@/lib/http-error-response";
 import { enforceRateLimits, rateLimitPolicies } from "@/lib/rate-limit";
 import { maxMediaSize } from "@/lib/whatsapp-media.service";
 import { createManualMediaDelivery, ManualMediaDeliveryError } from "@/lib/manual-media-delivery";
+import { InvalidMessageReplyError } from "@/lib/outbound-message-reply";
 import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
 import { AuthorityError } from "@/lib/conversation-authority-contract";
 import { isOpenCreditConversation, openCreditChannelRef } from "@/lib/conversation-channel.service";
@@ -48,6 +49,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     });
     return conversationMutationResponse(result, compactResponse);
   } catch (error) {
+    if (error instanceof InvalidMessageReplyError) return NextResponse.json({ error: error.message }, { status: 400, headers: { "Cache-Control": "no-store" } });
     if (error instanceof ManualMediaDeliveryError) {
       const message = error.code === "MEDIA_ACCEPTED_PENDING" ? "Midia aceita. Aguardando confirmacao no historico; verifique sem reenviar."
         : error.code === "MEDIA_INTENT_CONFLICT" ? "Arquivo ou contexto diferente da intencao pendente. Verifique a midia anterior ou escolha criar outra intencao de midia."
