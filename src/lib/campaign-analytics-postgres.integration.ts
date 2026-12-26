@@ -3,6 +3,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { NextRequest } from "next/server";
 import { assertOpenCreditCommercialOperationTestDatabase } from "./opencredit-commercial-operation-postgres.guard";
+import { campaignAnalyticsTimeoutDiagnostic } from "./campaign-analytics-timeout-diagnostic";
 assertOpenCreditCommercialOperationTestDatabase(process.env);
 async function main() {
   const { prisma: db } = await import("./db");
@@ -231,9 +232,9 @@ async function main() {
       capability,
     );
   }
-  async function read(f: Fixture, extra: Record<string, string> = {}) {
+  async function read(f: Fixture, extra: Record<string, string> = {}, client = db) {
     const value = await campaignAnalytics(
-      db,
+      client,
       f.company.id,
       filters(extra),
       "dashboard",
@@ -701,14 +702,29 @@ async function main() {
         })),
       });
     }
+    const diagnostic = process.env.QEVORA_ANALYTICS_DIAGNOSTIC === "synthetic-only"
+      ? campaignAnalyticsTimeoutDiagnostic(db) : undefined;
+    if (diagnostic) await diagnostic.before();
+    let primaryPassed = false;
     const started = Date.now();
-    const a = await read(f);
-    assert.equal(a.metrics.selected, count);
-    assert.equal(a.metrics.sent, count);
-    assert.equal(a.metrics.read, 1000);
-    assert.equal(a.logs?.length, 50);
-    assert(a.pagination?.hasMore);
-    assert(Date.now() - started < 18000);
+    try {
+      const a = await read(f, {}, diagnostic?.client ?? db);
+      assert.equal(a.metrics.selected, count);
+      assert.equal(a.metrics.sent, count);
+      assert.equal(a.metrics.read, 1000);
+      assert.equal(a.logs?.length, 50);
+      assert(a.pagination?.hasMore);
+      assert(Date.now() - started < 18000);
+      primaryPassed = true;
+    } finally {
+      if (diagnostic) {
+        try { await diagnostic.collect(primaryPassed); }
+        catch (error) {
+          if (primaryPassed) throw error;
+          console.info(JSON.stringify({ event: "analytics_timeout_diagnostic", stage: "diagnostic-collection-failed" }));
+        }
+      }
+    }
   });
   test("24 forged or conflicted snapshot cannot establish interaction evidence", async () => {
     const f = await fixture(),
