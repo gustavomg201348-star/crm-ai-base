@@ -774,6 +774,56 @@ async function main() {
     );
     assert.equal((await read(f, { page: "1" })).logs?.length, 0);
   });
+  test("29 outbound identity proof counts all same-scope collisions and ignores other scopes", async () => {
+    const f = await fixture(),
+      r = await recipient(f),
+      otherTenant = await fixture(),
+      foreign = await recipient(otherTenant);
+    const otherChannel = await db.channel.create({
+      data: {
+        companyId: f.company.id,
+        name: "Identity scope synthetic",
+        type: "whatsapp",
+        provider: "meta",
+        status: "ACTIVE",
+      },
+    });
+    const otherConversation = await db.conversation.create({
+      data: { contactId: r.contact.id, channelId: otherChannel.id, status: "PENDING" },
+    });
+    const sameChannel = await recipient(f);
+    await reply(f, r);
+    await db.message.update({
+      where: { id: r.source!.id },
+      data: { readAt: new Date() },
+    });
+    const collision = (conversationId: string, direction: "inbound" | "outbound") =>
+      db.message.create({
+        data: {
+          conversationId,
+          direction,
+          type: "text",
+          body: "Synthetic identity collision",
+          providerMessageId: r.providerId,
+        },
+      });
+    await collision(foreign.conversation.id, "outbound");
+    await collision(otherConversation.id, "outbound");
+    await collision(sameChannel.conversation.id, "inbound");
+    const unambiguous = await read(f);
+    assert.equal(unambiguous.metrics.read, 1);
+    assert.equal(unambiguous.metrics.clickEvents, 1);
+    const duplicate = await collision(sameChannel.conversation.id, "outbound");
+    const ambiguous = await read(f);
+    assert.equal(ambiguous.metrics.selected, unambiguous.metrics.selected);
+    assert.equal(ambiguous.metrics.sent, unambiguous.metrics.sent);
+    assert.equal(ambiguous.metrics.read, 0);
+    assert.equal(ambiguous.metrics.clickEvents, 0);
+    await db.message.delete({ where: { id: duplicate.id } });
+    const recovered = await read(f);
+    assert.equal(recovered.metrics.read, 1);
+    assert.equal(recovered.metrics.clickEvents, 1);
+  });
 }
 void main().catch((error) => {
   console.error(error);
