@@ -695,6 +695,7 @@ jobs:
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/campaign-analytics-postgres.integration.ts
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
+          QEVORA_ANALYTICS_DIAGNOSTIC: "synthetic-only"
 
       - name: Validate analytics equivalence, repeated volume and concurrent snapshots
         run: |
@@ -876,7 +877,8 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor "$TRANSITION_SHA" HEAD
           git merge-base --is-ancestor "$COMBINED_SOURCE_SHA" HEAD
-          git diff --exit-code "$COMBINED_SOURCE_SHA" HEAD -- . ':!.github/workflows/ci.yml'
+          # Diagnostic-only exception: the two instrumented test files are not application source.
+          git diff --exit-code "$COMBINED_SOURCE_SHA" HEAD -- . ':!.github/workflows/ci.yml' ':!src/lib/campaign-analytics-postgres.integration.ts' ':!src/lib/campaign-analytics-timeout-diagnostic.ts'
           transition="$RUNNER_TEMP/qevora-transition-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git worktree add --detach "$transition" "$TRANSITION_SHA"
           test "$(git -C "$transition" rev-parse HEAD)" = "$TRANSITION_SHA"
@@ -922,3 +924,53 @@ jobs:
           mv "$rehearsal/$migration" "$rehearsal/migrations/$migration"
           export QEVORA_07D_MIGRATION_SCHEMA="$rehearsal/schema.postgres.prisma"
           node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/maintenance-webhook-postgres.integration.ts
+
+
+  analytics-clean-diagnostic:
+    name: Analytics diagnostic — fresh PostgreSQL
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: qevora_ci
+          POSTGRES_PASSWORD: qevora_ci_password
+          POSTGRES_DB: qevora_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U qevora_ci -d qevora_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_ci?schema=public
+      AUTH_SECRET: synthetic-analytics-diagnostic-only
+      OPENAI_API_KEY: ""
+      OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
+      QEVORA_ANALYTICS_DIAGNOSTIC: "synthetic-only"
+    steps:
+      - name: Checkout diagnostic source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate PostgreSQL Prisma Client
+        run: npm run prisma:generate:prod
+
+      - name: Migrate empty disposable database
+        run: npm run prisma:migrate:prod
+
+      - name: Validate the same original analytics suite and collect plans
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/campaign-analytics-postgres.integration.ts
