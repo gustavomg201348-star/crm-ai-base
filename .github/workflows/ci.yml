@@ -855,8 +855,10 @@ jobs:
       DATABASE_URL: postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_ci?schema=public
       AUTH_SECRET: synthetic-maintenance-ci-only
       OPENAI_API_KEY: ""
-      TRANSITION_SHA: 8db08eb1f81eb0cf80ede37f029af41108c232e4
+      TRANSITION_SHA: f55cddcf2615637a99a3f9b7e99316bc12e51819
       COMBINED_SOURCE_SHA: 7c32f0faebe1fab8998037c26384ad7260198178
+      ANALYTICS_FIX_SHA: acbc0b0b7869c3aeaac8a9d35c843d1b773029c6
+      FINAL_ANALYTICS_TEST_BLOB: ca4fbf2bfba4430e96c31209114ec32d39c2767e
     steps:
       - name: Checkout combined validation source
         uses: actions/checkout@v4
@@ -876,7 +878,13 @@ jobs:
           set -euo pipefail
           git merge-base --is-ancestor "$TRANSITION_SHA" HEAD
           git merge-base --is-ancestor "$COMBINED_SOURCE_SHA" HEAD
-          git diff --exit-code "$COMBINED_SOURCE_SHA" HEAD -- . ':!.github/workflows/ci.yml'
+          git merge-base --is-ancestor "$ANALYTICS_FIX_SHA" HEAD
+          git merge-base --is-ancestor "$ANALYTICS_FIX_SHA" "$TRANSITION_SHA"
+          git diff --exit-code "$COMBINED_SOURCE_SHA" HEAD -- . ':!.github/workflows/ci.yml' ':!src/lib/campaign-analytics-query.ts' ':!src/lib/campaign-analytics-postgres.integration.ts'
+          test "$(git rev-parse HEAD:src/lib/campaign-analytics-query.ts)" = "$(git rev-parse "$ANALYTICS_FIX_SHA:src/lib/campaign-analytics-query.ts")"
+          test "$(git rev-parse HEAD:src/lib/campaign-analytics-postgres.integration.ts)" = "$FINAL_ANALYTICS_TEST_BLOB"
+          test "$(git rev-parse "$TRANSITION_SHA:src/lib/campaign-analytics-query.ts")" = "$(git rev-parse "$ANALYTICS_FIX_SHA:src/lib/campaign-analytics-query.ts")"
+          test "$(git rev-parse "$TRANSITION_SHA:src/lib/campaign-analytics-postgres.integration.ts")" = "$(git rev-parse "$ANALYTICS_FIX_SHA:src/lib/campaign-analytics-postgres.integration.ts")"
           transition="$RUNNER_TEMP/qevora-transition-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git worktree add --detach "$transition" "$TRANSITION_SHA"
           test "$(git -C "$transition" rev-parse HEAD)" = "$TRANSITION_SHA"
