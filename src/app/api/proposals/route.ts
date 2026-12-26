@@ -2,32 +2,18 @@ import { NextResponse, type NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { getSessionFromRequest } from "@/lib/auth";
 import { createActivity } from "@/lib/activities";
-import { getContactNormalizedPhone } from "@/lib/contacts";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import { requireCompanyAdmin } from "@/lib/permissions";
-import {
-  isPrismaUniqueViolation,
-  isPrismaUniqueViolationForTarget
-} from "@/lib/prisma-errors";
+import { isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 import { safeLogError } from "@/lib/safe-logger";
+import { readMulticredPage, multicredPagination } from "@/lib/multicred-pagination";
 import {
   isProposalStatus,
   mapProposal,
   proposalInclude,
   type ProposalStatus
 } from "@/lib/proposals";
-
-function toMoney(value: unknown) {
-  if (value === undefined || value === null || value === "") return undefined;
-  if (typeof value === "number") return Number.isFinite(value) ? value : null;
-  if (typeof value !== "string") return null;
-
-  const normalized = value.replace(/\./g, "").replace(",", ".");
-  const parsed = Number(normalized);
-
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
 
 function readString(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -36,20 +22,6 @@ function readString(value: unknown) {
 function readOptionalString(value: unknown) {
   const text = readString(value);
   return text || null;
-}
-
-function toPositiveInt(value: unknown) {
-  if (value === undefined || value === null || value === "") return undefined;
-  const parsed = typeof value === "number" ? value : Number(String(value).replace(/\D/g, ""));
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
-}
-
-function normalizePhone(value?: string | null) {
-  const digits = value?.replace(/\D/g, "") ?? "";
-  if (!digits) return null;
-  if (digits.startsWith("55")) return digits;
-  if (digits.length >= 10 && digits.length <= 11) return `55${digits}`;
-  return digits;
 }
 
 function parsePeriodRange(period?: string | null, from?: string | null, to?: string | null) {
@@ -76,8 +48,11 @@ function parsePeriodRange(period?: string | null, from?: string | null, to?: str
   }
 
   if (period === "custom") {
-    const fromDate = from ? new Date(from) : null;
-    const toDate = to ? new Date(to) : null;
+    // Date inputs represent local calendar days, not UTC instants.
+    const calendarDate = (value: string) =>
+      new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    const fromDate = from ? calendarDate(from) : null;
+    const toDate = to ? calendarDate(to) : null;
     return {
       ...(fromDate && !Number.isNaN(fromDate.getTime()) ? { gte: startOfDay(fromDate) } : {}),
       ...(toDate && !Number.isNaN(toDate.getTime()) ? { lte: endOfDay(toDate) } : {})
@@ -105,6 +80,11 @@ function buildProposalWhere(
   searchParams: NextRequest["nextUrl"]["searchParams"]
 ): Prisma.ProposalWhereInput {
   const search = searchParams.get("search")?.trim();
+  const cpfSearch = search && /^\d[\d.\-\s]*$/.test(search) ? search.replace(/\D/g, "") : search;
+  const searchText = (value: string | undefined) => ({
+    contains: value,
+    ...(process.env.DATABASE_URL?.startsWith("postgres") ? { mode: "insensitive" as const } : {})
+  });
   const status = searchParams.get("status")?.trim();
   const product = searchParams.get("product")?.trim();
   const bank = searchParams.get("bank")?.trim();
@@ -125,14 +105,16 @@ function buildProposalWhere(
     ...(search
       ? {
           OR: [
-            { bank: { contains: search } },
-            { agreement: { contains: search } },
-            { product: { contains: search } },
+            { bank: searchText(search) },
+            { agreement: searchText(search) },
+            { product: searchText(search) },
+            { contractNumber: searchText(search) },
+            { proposalNumber: searchText(search) },
             {
               multicredClient: {
                 OR: [
-                  { name: { contains: search } },
-                  { cpf: { contains: search } },
+                  { name: searchText(search) },
+                  { cpf: { contains: cpfSearch } },
                   { phone: { contains: search } },
                   { whatsapp: { contains: search } }
                 ]
@@ -141,9 +123,9 @@ function buildProposalWhere(
             {
               contact: {
                 OR: [
-                  { name: { contains: search } },
+                  { name: searchText(search) },
                   { phone: { contains: search } },
-                  { cpf: { contains: search } }
+                  { cpf: { contains: cpfSearch } }
                 ]
               }
             }
@@ -259,14 +241,11 @@ export async function GET(request: NextRequest) {
     const blocked = requireCompanyAdmin(session);
     if (blocked) return blocked;
 
+    let pageRequest: ReturnType<typeof readMulticredPage>;
+    try { pageRequest = readMulticredPage(request.nextUrl.searchParams); }
+    catch { return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 }); }
     const where = buildProposalWhere(session.companyId, request.nextUrl.searchParams);
     const orderBy = buildOrderBy(request.nextUrl.searchParams);
-    const proposals = await prisma.proposal.findMany({
-      where,
-      include: proposalInclude,
-      orderBy,
-      take: 100
-    });
 
     const metricRows = await prisma.proposal.findMany({
       where,
@@ -282,9 +261,17 @@ export async function GET(request: NextRequest) {
       }
     });
 
+    const pagination = pageRequest ? multicredPagination(pageRequest, metricRows.length) : null;
+    const proposals = await prisma.proposal.findMany({
+      where, include: proposalInclude, orderBy: [orderBy, { id: "desc" }],
+      take: pagination?.pageSize ?? 100,
+      ...(pagination ? { skip: (pagination.page - 1) * pagination.pageSize } : {})
+    });
+
     return NextResponse.json({
       proposals: proposals.map(mapProposal),
-      metrics: buildMetrics(metricRows)
+      metrics: buildMetrics(metricRows),
+      ...(pagination ? { pagination } : {})
     });
   } catch (error) {
     const session = await getSessionFromRequest(request);
@@ -335,7 +322,9 @@ export async function POST(request: NextRequest) {
         }
       | null;
 
-    if (!body) {
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        [body.bank, body.agreement, body.product, body.contactId, body.multicredClientId, body.assignedUserId]
+          .some((value) => value !== undefined && value !== null && typeof value !== "string")) {
       return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
     }
 
@@ -369,16 +358,6 @@ export async function POST(request: NextRequest) {
       return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
     }
 
-    const multicredClient = multicredClientId
-      ? await prisma.multicredClient.findFirst({
-          where: { id: multicredClientId, companyId: session.companyId }
-        })
-      : null;
-
-    if (multicredClientId && !multicredClient) {
-      return publicErrorResponse({ code: "NOT_FOUND", status: 404 });
-    }
-
     const assignedUser = assignedUserId
       ? await prisma.user.findFirst({
           where: { id: assignedUserId, companyId: session.companyId }
@@ -389,101 +368,15 @@ export async function POST(request: NextRequest) {
       return publicErrorResponse({ code: "USER_NOT_FOUND", status: 404 });
     }
 
-    let contact = body?.contactId
-      ? await prisma.contact.findFirst({
-          where: { id: body.contactId, companyId: session.companyId }
-        })
-      : null;
-
-    if (body?.contactId && !contact) {
-      return publicErrorResponse({ code: "CONTACT_NOT_FOUND", status: 404 });
-    }
-
-    if (!contact && multicredClient) {
-      const phone = normalizePhone(multicredClient.whatsapp ?? multicredClient.phone);
-      if (!phone) {
-        return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
-      }
-      const contactNormalizedPhone = getContactNormalizedPhone(phone);
-
-      if (multicredClient.cpf) {
-        contact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, cpf: multicredClient.cpf }
-        });
-      }
-
-      if (!contact && contactNormalizedPhone) {
-        contact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, normalizedPhone: contactNormalizedPhone }
-        });
-      }
-
-      if (!contact) {
-        contact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, phone }
-        });
-      }
-
-      if (!contact) {
-        try {
-          contact = await prisma.contact.create({
-            data: {
-              companyId: session.companyId,
-              name: multicredClient.name,
-              phone,
-              normalizedPhone: contactNormalizedPhone,
-              cpf: multicredClient.cpf || null,
-              email: multicredClient.email ?? null
-            }
-          });
-        } catch (error) {
-          if (
-            isPrismaUniqueViolation(error) &&
-            (isPrismaUniqueViolationForTarget(error, "normalizedPhone") ||
-              isPrismaUniqueViolationForTarget(error, [
-                "companyId",
-                "normalizedPhone"
-              ]))
-          ) {
-            if (multicredClient.cpf) {
-              contact = await prisma.contact.findFirst({
-                where: { companyId: session.companyId, cpf: multicredClient.cpf }
-              });
-            }
-
-            if (!contact && contactNormalizedPhone) {
-              contact = await prisma.contact.findFirst({
-                where: {
-                  companyId: session.companyId,
-                  normalizedPhone: contactNormalizedPhone
-                }
-              });
-            }
-
-            if (!contact) {
-              contact = await prisma.contact.findFirst({
-                where: { companyId: session.companyId, phone }
-              });
-            }
-          }
-
-          if (!contact) {
-            throw error;
-          }
-        }
-      }
-    }
-
-    if (!contact) {
-      return publicErrorResponse({ code: "CONTACT_NOT_FOUND", status: 404 });
-    }
-
     const proposalStage = await prisma.pipelineStage.findFirst({
       where: { companyId: session.companyId, name: { contains: "Proposta" } },
       orderBy: { position: "asc" }
     });
 
     const proposal = await prisma.$transaction(async (tx) => {
+      const { client: multicredClient, contact } = await resolveProposalContact(
+        tx, session.companyId, multicredClientId, body.contactId
+      );
       const created = await tx.proposal.create({
         data: {
           companyId: session.companyId,
@@ -553,10 +446,14 @@ export async function POST(request: NextRequest) {
         where: { id: created.id },
         include: proposalInclude
       });
-    });
+    }, { isolationLevel: "Serializable" });
 
     return NextResponse.json({ proposal: mapProposal(proposal) }, { status: 201 });
   } catch (error) {
+    if (error instanceof MulticredIntegrityError) return publicErrorResponse({
+      code: error.status === 404 ? "NOT_FOUND" : "CONFLICT", status: error.status, message: error.message
+    });
+    if (isMulticredWriteConflict(error)) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     const session = await getSessionFromRequest(request);
 
     safeLogError("http-api", error, {

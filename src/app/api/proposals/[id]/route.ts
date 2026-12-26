@@ -6,17 +6,7 @@ import { requireCompanyAdmin } from "@/lib/permissions";
 import { isPrismaKnownRequestError } from "@/lib/prisma-errors";
 import { isProposalStatus, mapProposal, proposalInclude } from "@/lib/proposals";
 import { safeLogError } from "@/lib/safe-logger";
-
-function toMoney(value: unknown) {
-  if (value === undefined || value === null || value === "") return undefined;
-  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
-  if (typeof value !== "string") return null;
-
-  const normalized = value.replace(/\./g, "").replace(",", ".");
-  const parsed = Number(normalized);
-
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
+import { assertProposalIdentityHistory, isMulticredWriteConflict, MulticredIntegrityError, parseMulticredMoney as toMoney, parseMulticredTerm as toPositiveInt, resolveProposalContact } from "@/lib/multicred-integrity";
 
 function readString(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -25,12 +15,6 @@ function readString(value: unknown) {
 function readOptionalString(value: unknown) {
   const text = readString(value);
   return text || null;
-}
-
-function toPositiveInt(value: unknown) {
-  if (value === undefined || value === null || value === "") return undefined;
-  const parsed = typeof value === "number" ? value : Number(String(value).replace(/\D/g, ""));
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
 export async function PATCH(
@@ -76,6 +60,12 @@ export async function PATCH(
           status?: string;
         }
       | null;
+
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        [body.bank, body.agreement, body.product, body.multicredClientId, body.assignedUserId]
+          .some((value) => value !== undefined && value !== null && typeof value !== "string")) {
+      return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
+    }
 
     const amount = toMoney(body?.amount);
     const financedAmount = toMoney(body?.financedAmount);
@@ -140,6 +130,10 @@ export async function PATCH(
     }
 
     const proposal = await prisma.$transaction(async (tx) => {
+      const current = await tx.proposal.findFirstOrThrow({ where: { id, companyId: session.companyId } });
+      const effectiveClientId = shouldUpdateMulticredClient ? multicredClient?.id : current.multicredClientId;
+      if (effectiveClientId) await assertProposalIdentityHistory(tx, session.companyId, id, effectiveClientId);
+      await resolveProposalContact(tx, session.companyId, effectiveClientId || undefined, current.contactId);
       const updated = await tx.proposal.update({
         where: { id },
         data: {
@@ -175,6 +169,22 @@ export async function PATCH(
       });
 
       const historyEvents = [];
+
+      const financialFields = ["amount", "financedAmount", "releasedAmount", "installmentAmount", "commission", "commissionReceived", "term"] as const;
+      const changes = Object.fromEntries(financialFields.flatMap((field) => {
+        const before = current[field]?.toString() ?? null;
+        const after = updated[field]?.toString() ?? null;
+        return before === after ? [] : [[field, { before, after }]];
+      }));
+      if (Object.keys(changes).length) historyEvents.push({
+        companyId: session.companyId, proposalId: id, userId: session.id,
+        action: "FINANCIAL_CHANGED", title: "Valores financeiros alterados", detail: JSON.stringify(changes)
+      });
+      if (current.multicredClientId !== updated.multicredClientId) historyEvents.push({
+        companyId: session.companyId, proposalId: id, userId: session.id,
+        action: "CLIENT_CHANGED", title: "Vinculo do cliente alterado",
+        detail: JSON.stringify({ before: current.multicredClientId, after: updated.multicredClientId })
+      });
 
       if (body?.status !== undefined && body.status !== current.status) {
         historyEvents.push({
@@ -224,11 +234,15 @@ export async function PATCH(
         await tx.proposalHistory.createMany({ data: historyEvents });
       }
 
-      return updated;
-    });
+      return tx.proposal.findUniqueOrThrow({ where: { id }, include: proposalInclude });
+    }, { isolationLevel: "Serializable" });
 
     return NextResponse.json({ proposal: mapProposal(proposal) });
   } catch (error) {
+    if (error instanceof MulticredIntegrityError) return publicErrorResponse({
+      code: error.status === 404 ? "NOT_FOUND" : "CONFLICT", status: error.status, message: error.message
+    });
+    if (isMulticredWriteConflict(error)) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     const session = await getSessionFromRequest(request);
     const { id } = await params;
 

@@ -176,10 +176,10 @@ export class AttendanceMessageHistory<T extends Message> {
       } catch (error) {
         if (scope !== this.scope) return;
         const status = error instanceof HistoryRequestError ? error.status : 0;
-        if (status !== 409 && status !== 410 && !(refreshingIds && status === 404)) throw error;
+        if (status !== 400 && status !== 409 && status !== 410 && !(refreshingIds && status === 404)) throw error;
         this.before = this.cursor = null;
         this.forward = this.recovery = null;
-        this.update({ hasOlder: false, rebuilding: true });
+        this.update({ ...(status === 400 ? { messages: [], ready: false } : {}), hasOlder: false, rebuilding: true });
         // A failed snapshot receives a single restart in this operation.
         await this.rebuild(scope);
       }

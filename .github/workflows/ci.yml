@@ -48,6 +48,21 @@ jobs:
       - name: Validate navigation, profile visibility and company AI settings
         run: node --unhandled-rejections=strict --import tsx --test src/lib/sidebar-navigation.test.ts src/lib/company-ai-settings.test.ts src/lib/agenda-policy.test.ts src/lib/sem-margem-return.test.ts src/lib/team-policy.test.ts
 
+      - name: Validate Multicred compact table, field semantics and stale request protection
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/multicred-ui.test.ts
+
+      - name: Validate Multicred financial parsing, CPF and direct client history
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/multicred-integrity.test.ts
+
+      - name: Validate Multicred explicit contact selection and client switches
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/multicred-form-identity.test.ts
+
+      - name: Validate Multicred proposal wizard in desktop and mobile browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/multicred-wizard-browser" --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+          node "$RUNNER_TEMP/multicred-wizard-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/multicred-wizard-browser/node_modules/playwright" node --unhandled-rejections=strict scripts/test-multicred-proposal-wizard.cjs
+
       - name: Validate OpenCredit Foundation A unit tests
         run: npx --yes tsx@4.20.6 src/lib/opencredit-webhook.test.ts
 
@@ -89,7 +104,10 @@ jobs:
         run: node --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/conversation-list.test.ts src/lib/conversation-list-pagination.test.ts src/app/components/conversations/ConversationList.test.ts src/lib/conversation-access-control.test.ts
 
       - name: Validate strict scoped message history cursors
-        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/message-history-cursor.test.ts src/lib/attendance-message-history.test.ts src/lib/attendance-hardening.test.ts src/components/attendance/AttendanceTimeline.test.ts src/components/attendance/historical-media-failure.test.ts src/lib/historical-media-client.test.ts
+
+      - name: Validate historical media and reply authorization
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/historical-conversation-access.test.ts src/lib/historical-media-route.test.ts
 
       - name: Validate separate durable media intentions without changing text intentions
         run: node --unhandled-rejections=strict --import tsx --test src/lib/manual-media-intent-client.test.ts src/lib/manual-text-intent-client.test.ts src/components/attendance/attendance-image-input.test.ts
@@ -235,6 +253,9 @@ jobs:
       - name: Validate exact and alternate contact phone identity
         run: node --unhandled-rejections=strict --import tsx --test src/lib/contacts.test.ts src/lib/phone-normalization.service.test.ts
 
+      - name: Validate tag contact export workbook and phone normalization
+        run: node --unhandled-rejections=strict --import tsx --test src/lib/tag-contact-export.test.ts
+
       - name: Validate contact import boundaries and campaign integration
         run: npx --yes tsx@4.20.6 --test src/lib/contact-import.service.test.ts src/lib/contact-import-confirm-handler.test.ts src/lib/contact-import-upload.test.ts src/lib/contact-import-preview-security.test.ts src/lib/campaigns.test.ts src/lib/campaign-template-recipient-variables.test.ts
 
@@ -376,6 +397,21 @@ jobs:
 
       - name: Apply migration chain to disposable PostgreSQL
         run: npm run prisma:migrate:prod
+
+      - name: Validate Multicred operational pagination and tenant isolation
+        run: |
+          echo 'CREATE DATABASE qevora_multicred_ui_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_multicred_ui_test?schema=public
+          npm run prisma:migrate:prod
+          TZ=UTC MULTICRED_UI_POSTGRES_TEST=1 node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/multicred-ui-postgres.integration.ts
+          TZ=America/Sao_Paulo MULTICRED_UI_POSTGRES_TEST=1 node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/multicred-ui-postgres.integration.ts
+
+      - name: Validate Multicred identity, financial audit and concurrent registrations
+        run: |
+          echo 'CREATE DATABASE qevora_multicred_test;' | npx prisma db execute --stdin --schema prisma/schema.postgres.prisma
+          export DATABASE_URL=postgresql://qevora_ci:qevora_ci_password@127.0.0.1:5432/qevora_multicred_test?schema=public
+          npm run prisma:migrate:prod
+          MULTICRED_POSTGRES_TEST=1 node --conditions=react-server --unhandled-rejections=strict --import tsx --test --test-concurrency=1 src/lib/multicred-postgres.integration.ts
 
       - name: Validate passive visual trigger bindings and concurrency
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/chatbot-trigger-contract.test.ts src/lib/chatbot-generic-commercial-admission.test.ts src/lib/chatbot-trigger-binding.integration.ts
@@ -644,6 +680,11 @@ jobs:
 
       - name: Validate team, platform privilege boundaries, protected tags and contextual settings
         run: node --conditions=react-server --unhandled-rejections=strict --import tsx src/lib/settings-team-postgres.integration.ts
+        env:
+          OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
+
+      - name: Validate dynamic tag export, tenant isolation and large workbooks
+        run: node --conditions=react-server --unhandled-rejections=strict --import tsx --test src/lib/tag-contact-export-postgres.integration.ts
         env:
           OPENCREDIT_COMMERCIAL_OPERATION_POSTGRES_TEST: "1"
 

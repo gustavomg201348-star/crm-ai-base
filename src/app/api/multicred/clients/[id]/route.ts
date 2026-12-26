@@ -6,9 +6,10 @@ import {
   buildMulticredClientPatchData,
   isValidCpf,
   mapMulticredClientDetail,
-  multicredClientDetailInclude,
+  scopedMulticredClientDetailInclude,
   readString
 } from "@/lib/multicred-clients";
+import { assertClientIdentityChange, isMulticredWriteConflict, MulticredIntegrityError } from "@/lib/multicred-integrity";
 import { requireCompanyAdmin } from "@/lib/permissions";
 import { safeLogError } from "@/lib/safe-logger";
 
@@ -29,7 +30,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const { id } = await context.params;
     const client = await prisma.multicredClient.findFirst({
       where: { id, companyId: session.companyId },
-      include: multicredClientDetailInclude
+      include: scopedMulticredClientDetailInclude(session.companyId)
     });
 
     if (!client) {
@@ -69,7 +70,8 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
     }
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) {
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        (body.contactId !== undefined && body.contactId !== null && typeof body.contactId !== "string")) {
       return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
     }
 
@@ -98,28 +100,25 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
       }
     }
 
-    if (contactId !== undefined) {
-      if (contactId) {
-        const contact = await prisma.contact.findFirst({
-          where: { id: contactId, companyId: session.companyId }
-        });
+    if (contactId !== undefined) data.contactId = contactId || null;
 
-        if (!contact) {
-          return publicErrorResponse({ code: "CONTACT_NOT_FOUND", status: 404 });
-        }
-      }
-
-      data.contactId = contactId || null;
-    }
-
-    const client = await prisma.multicredClient.update({
-      where: { id: current.id },
-      data,
-      include: multicredClientDetailInclude
-    });
+    const client = await prisma.$transaction(async (tx) => {
+      const latest = await tx.multicredClient.findFirst({ where: { id, companyId: session.companyId } });
+      if (!latest) throw new MulticredIntegrityError(404, "Cliente nao encontrado.");
+      await assertClientIdentityChange(tx, latest, String(data.cpf ?? latest.cpf),
+        contactId === undefined ? latest.contactId : contactId || null);
+      return tx.multicredClient.update({
+        where: { id: current.id }, data,
+        include: scopedMulticredClientDetailInclude(session.companyId)
+      });
+    }, { isolationLevel: "Serializable" });
 
     return NextResponse.json({ client: mapMulticredClientDetail(client) });
   } catch (error) {
+    if (error instanceof MulticredIntegrityError) {
+      return publicErrorResponse({ code: error.status === 404 ? "CONTACT_NOT_FOUND" : "CONFLICT", status: error.status, message: error.message });
+    }
+    if (isMulticredWriteConflict(error)) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     safeLogError("http-api", error, {
       route: "/api/multicred/clients/[id]",
       method: "PATCH",

@@ -2,7 +2,7 @@ import { conversationResponseInclude, mapConversationResponse } from "@/lib/conv
 import { compactMutation, invalidMutationVersion, conversationMutationResponse } from "@/lib/conversation-mutation-response";
 import { NextResponse, type NextRequest } from "next/server";
 import { isOpenCreditConversation, openCreditChannelRef, OpenCreditTransportBlockedError } from "@/lib/conversation-channel.service";
-import { getSessionFromRequest } from "@/lib/auth";
+import { getSessionFromRequest, sessionCookie, validateSessionToken, type SessionSecurityUser } from "@/lib/auth";
 import { CltPilotSendConflict } from "@/lib/chatbot-clt-outbound-policy";
 import { createManualTextDelivery } from "@/lib/manual-text-delivery";
 import { manualTextDeliveryErrorResponse } from "@/lib/manual-text-delivery-response";
@@ -91,7 +91,13 @@ export async function POST(request: NextRequest, context: RouteContext) {
         provider: /^postgres(?:ql)?:/.test(process.env.DATABASE_URL ?? "") ? "postgresql" : "sqlite" }, undefined,
         scope => observeTextOutboundAuthority(request, { ...scope, source: "CONVERSATION_TEXT" })).send({ compactResponse,
         session, conversationId: conversation.id, channelId: channel.id, body: messageBody,
-        intentId: body?.intentId, replyToMessageId: body?.replyToMessageId, reconcileOnly: body?.reconcileOnly === true
+        intentId: body?.intentId, replyToMessageId: body?.replyToMessageId, reconcileOnly: body?.reconcileOnly === true,
+        signal: request.signal,
+        authorize: async tx => {
+          const fresh = await validateSessionToken(request.cookies.get(sessionCookie.name)?.value, id => tx.user.findUnique({ where: { id },
+            select: { id: true, companyId: true, name: true, email: true, role: true, passwordHash: true } }) as Promise<SessionSecurityUser | null>);
+          return fresh?.user.id === session.id && fresh.user.companyId === session.companyId && fresh.user.role === session.role;
+        }
       });
       return conversationMutationResponse(result, compactResponse);
     }

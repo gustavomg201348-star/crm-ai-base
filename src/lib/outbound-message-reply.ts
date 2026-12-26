@@ -57,6 +57,7 @@ const findReplySource: FindReplySource = async ({
 export type OutboundReplyContext = {
   contextMessageId: string;
   fields: PersistedReplyFields;
+  historical?: true;
 };
 
 export async function resolveOutboundReplyContext({
