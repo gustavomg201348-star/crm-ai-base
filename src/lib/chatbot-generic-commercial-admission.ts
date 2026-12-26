@@ -5,6 +5,7 @@ import { validateChatbotDefinition } from "./chatbot-definition";
 import { templateTriggerOptions, triggerFingerprint, triggerRequire } from "./chatbot-trigger-contract";
 import { triggerSnapshot } from "./chatbot-trigger-binding.service";
 import { readReplySnapshot } from "./meta-reply-snapshot";
+import { readActivationAuthorization } from "./chatbot-activation-policy";
 
 const verified = "META_WEBHOOK_HMAC_SHA256_VERIFIED";
 const windowMs = 24 * 60 * 60 * 1000;
@@ -158,7 +159,12 @@ export async function resolveCommercialChatbotAdmission(tx: Prisma.TransactionCl
     OR: [{ activeConversationId: reply.conversationId }, { commercialInboundEventId: inbound.id },
       { runtimeAdapter: "GENERIC_COMMERCIAL_V1", campaignId: binding.campaignId, campaignRecipientId: recipient.id }] } })) return blocked;
 
+  const activation = await readActivationAuthorization(tx, "postgresql", { companyId: reply.companyId,
+    flowId: version.flowId, bindingId: binding.id, bindingEventId: event.id });
+  if (!activation.allowed || !activation.flow.authorizedAt || !activation.binding.authorizedAt ||
+      recipient.sentAt <= activation.flow.authorizedAt || recipient.sentAt <= activation.binding.authorizedAt) return blocked;
   return { outcome: "ELIGIBLE", scope, contactId: reply.contactId, actorUserId: actor.id, authorizedAt,
+    activationEventId: activation.eventId,
     campaignId: binding.campaignId, campaignRecipientId: recipient.id, bindingEventId: event.id, inboundEventId: inbound.id,
     flowId: version.flowId, flowVersionId: version.id, expiresAt: new Date(clicked + windowMs),
     templateEvidenceDigest: triggerFingerprint(snapshot) } as const;

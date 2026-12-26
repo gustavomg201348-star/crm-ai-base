@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { NextRequest } from "next/server";
-import type { Prisma } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 const url = new URL(process.env.DATABASE_URL ?? "");
 assert.equal(url.protocol, "postgresql:");
@@ -15,6 +15,8 @@ async function main() {
   const { createCltSessionRuntime } = await import("./chatbot-clt-session-runtime");
   const { configureCltCampaign, setCltCampaignEnabled } = await import("./chatbot-clt-admin-config");
   const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
+  const { mutateChatbotActivation } = await import("./chatbot-activation.service");
+  const { revokeInvalidChatbotSessions } = await import("./chatbot-activation-revocation");
   const { cltBlocksAiSend, requireCltHumanSend, CltPilotSendConflict } = await import("./chatbot-clt-outbound-policy");
   const { assignConversationToUser, maybeAutoAssignConversation } = await import("./lead-assignment");
   const { createConversationAuthorityService } = await import("./conversation-authority.service");
@@ -493,6 +495,28 @@ async function main() {
     assert.equal((await db.cltChatbotCampaignBinding.findFirstOrThrow({ where: { campaignId: f.campaign.id } })).enabled, false);
     await other.start(); await other.drain();
     assert.equal(other.sent().length, 1);
+  });
+
+  test("legacy shutdown recovery closes an active session after the audited ADMIN becomes AGENT", async () => {
+    const f = await fixture(); await f.start();
+    assert.equal((await f.dto())?.status, "ACTIVE");
+    const before = f.sent().length;
+    const fault = db.$extends({ query: { cltChatbotCampaignBinding: { async updateMany({ args, query }) {
+      if (args.where?.companyId === f.company.id) throw Error("SYNTHETIC_STOP_AFTER_GATE");
+      return query(args);
+    } } } });
+    const actor = { companyId: f.company.id, actorUserId: f.user.id };
+    const stop = await mutateChatbotActivation({ db: fault as unknown as PrismaClient, provider: "postgresql" }, actor, {
+      scope: "GENERAL", enabled: false, expectedRevision: 1, requestId: randomUUID() });
+    assert.equal(stop.cleanupPending, true);
+    await db.user.update({ where: { id: f.user.id }, data: { role: "AGENT" } });
+    assert.equal(await revokeInvalidChatbotSessions(database, { ...actor, scope: "GENERAL" }), false);
+    assert.equal((await f.dto())?.status, "CLOSED");
+    assert.equal((await f.owner())?.state, "HUMAN_QUEUE");
+    assert.equal((await f.thread()).agentId, null);
+    assert.equal((await db.chatbotActivationEvent.findUniqueOrThrow({ where: { id: stop.eventId } })).actorUserId, f.user.id);
+    assert.equal((await db.cltChatbotCampaignBinding.findFirstOrThrow({ where: { companyId: f.company.id, campaignId: f.campaign.id } })).enabled, false);
+    await f.drain(); assert.equal(f.sent().length, before);
   });
 
   test("pause cancels pending jobs before network dispatch and hands off", async () => {

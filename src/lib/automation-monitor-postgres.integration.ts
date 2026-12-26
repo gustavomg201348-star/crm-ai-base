@@ -14,6 +14,7 @@ async function main() {
     "./opencredit-secrets"
   );
   const { prisma: db } = await import("./db");
+  const { setCltCompanyEnabled } = await import("./chatbot-clt-company-control");
   const { hashPassword, createSessionToken } = await import("./auth");
   const overview = await import("../app/api/automations/overview/route"),
     distribution = await import("../app/api/automations/distribution/route"),
@@ -702,11 +703,13 @@ async function main() {
   });
   test("19 enabling company flags does not create runtime sessions, send or prove worker health", async () => {
     const f = await fixture();
+    await setCltCompanyEnabled({ db, provider: "postgresql" }, {
+      companyId: f.company.id, actorUserId: f.admin.id, enabled: true,
+    });
     await db.company.update({
       where: { id: f.company.id },
       data: {
         aiMode: "AUTO",
-        cltChatbotEnabled: true,
         cltCheckAutoReplyEnabled: true,
       },
     });
