@@ -51,6 +51,21 @@ export function analyticsCte(
     IDENTIFIED: Prisma.sql`f."officialRead"=1 OR f."clickEvents">0 OR f."textEvents">0`,
     ADDITIONAL_READ: Prisma.sql`f."officialRead"=0 AND (f."clickEvents">0 OR f."textEvents">0)`,
   };
+  // The PostgreSQL plan must start with the matching provider message, not
+  // repeatedly enumerate the entire channel and company for every recipient.
+  // OFFSET 0 fences the EXISTS scope probes against semi-join pull-up. PKs
+  // guarantee one conversation/contact per message, so COUNT(*) is unchanged.
+  // Keep all outbound collisions, even non-template messages, fail-closed.
+  const uniqueOutboundSource = pg
+    ? Prisma.sql`(SELECT COUNT(*) FROM "Message" mx
+       WHERE mx."providerMessageId"=r."providerMessageId" AND mx.direction='outbound'
+       AND EXISTS (SELECT 1 FROM "Conversation" vx
+         WHERE vx.id=mx."conversationId" AND vx."channelId"=c."channelId"
+         AND EXISTS (SELECT 1 FROM "Contact" px
+           WHERE px.id=vx."contactId" AND px."companyId"=c."companyId" OFFSET 0)
+         OFFSET 0))=1`
+    : Prisma.sql`(SELECT COUNT(*) FROM "Message" mx JOIN "Conversation" vx ON vx.id=mx."conversationId" JOIN "Contact" px ON px.id=vx."contactId"
+      WHERE mx."providerMessageId"=r."providerMessageId" AND mx.direction='outbound' AND px."companyId"=c."companyId" AND vx."channelId"=c."channelId")=1`;
   const baseKeys = ["id", "campaignId", "contactId", "conversationId", "providerMessageId", "status", "sentAt", "deliveredAt", "failedAt",
     "cohortAt", "campaignName", "channelId", "channelName", "templateName", "contactName", "phone", "sourceMessageId", "readAt", "messageStatus"];
   const columns = (alias: "e" | "f") => Prisma.join(baseKeys.map(key => Prisma.raw(alias + '."' + key + '"')));
@@ -71,8 +86,7 @@ export function analyticsCte(
  LEFT JOIN "Conversation" v ON v.id=r."conversationId" AND v."contactId"=r."contactId" AND v."channelId"=c."channelId"
  LEFT JOIN "Message" m ON m."conversationId"=v.id AND m.direction='outbound' AND m.type='template' AND m."providerMessageId"=r."providerMessageId"
  AND (m."templateName"=c."templateName" OR m."templateName" IS NULL)
- AND (SELECT COUNT(*) FROM "Message" mx JOIN "Conversation" vx ON vx.id=mx."conversationId" JOIN "Contact" px ON px.id=vx."contactId"
-      WHERE mx."providerMessageId"=r."providerMessageId" AND mx.direction='outbound' AND px."companyId"=c."companyId" AND vx."channelId"=c."channelId")=1
+ AND ${uniqueOutboundSource}
  AND (SELECT COUNT(*) FROM "CampaignRecipient" rx JOIN "Campaign" cx ON cx.id=rx."campaignId"
       WHERE rx."providerMessageId"=r."providerMessageId" AND cx."companyId"=c."companyId" AND cx."channelId"=c."channelId")=1
  WHERE c."companyId"=${companyId} AND c."messageType"='TEMPLATE'
