@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 export { setAttendantStatus, getAttendantStatus } from "./attendant-availability";
 import { conversationResponseInclude, mapConversation, mapConversationResponse } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
@@ -326,6 +327,7 @@ export async function maybeAutoAssignConversation({
   conversationId: string;
   handoff?: { eventId: string; channelId: string; sessionId: string };
 }, compactResponse = false) {
+  if (isMaintenanceMode()) return null;
   if (!handoff && (await getLeadAssignmentSettings(companyId)).mode !== "ROUND_ROBIN") return null;
 
   const database = assignmentDatabase();

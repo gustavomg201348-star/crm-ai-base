@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "./maintenance-mode.mjs";
 import type { MaterializationLease, MaterializationPilotTarget } from "../src/lib/opencredit-materialization-queue.service";
 
 const argumentNames = new Map<string, keyof MaterializationPilotTarget>([
@@ -26,6 +27,7 @@ type PilotRuntime = {
 export function createPilotExecutor(loadRuntime: () => Promise<PilotRuntime>) {
   let consumed = false;
   return async (args: readonly string[], workerFlag?: string) => {
+    if (isMaintenanceMode()) return "PILOT_MAINTENANCE_MODE";
     if (consumed) return "PILOT_ALREADY_USED";
     if (workerFlag === "true") return "PILOT_WORKER_ENABLED";
     const target = parseTarget(args);

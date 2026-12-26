@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import type { ChatbotSession, Message, OutboundOperation } from "@prisma/client";
 import { authorityStorage, type AuthorityDatabase, type AuthorityTx } from "./conversation-authority-storage";
 import { resolveCommercialChatbotAdmission } from "./chatbot-generic-commercial-admission";
@@ -30,6 +31,7 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
   const correlation = createMetaReplyCorrelation(db, { provider: database.provider });
 
   async function ingestVerified(tx: AuthorityTx, message: Message) {
+    if (isMaintenanceMode()) return false;
     if (database.provider !== "postgresql" || !message.metaReplySnapshot || message.metaReplyConflictSnapshot) return false;
     const snapshot = readReplySnapshot(message.metaReplySnapshot);
     const scope = { companyId: snapshot.companyId, channelId: snapshot.channelId, conversationId: snapshot.conversationId };
@@ -118,15 +120,20 @@ export function createCommercialChatbotRuntime(database: AuthorityDatabase, tran
     const op = await db.outboundOperation.findFirst({ where: {
       id: fact.operationId, companyId: fact.companyId, channelId: fact.channelId, origin: commercialOutboundOrigin
     } });
-    if (!op || !["DISPATCHING", "UNKNOWN"].includes(op.status) || op.reservationToken !== fact.token ||
+    const receiptOnly = isMaintenanceMode();
+    const terminal = receiptOnly && (op?.status === "SENT" && op.providerMessageId === fact.providerMessageId && fact.status !== "failed" ||
+      op?.status === "FAILED" && fact.status === "failed");
+    if (!op || (!terminal && (!["DISPATCHING", "UNKNOWN"].includes(op.status) || op.reservationToken !== fact.token)) ||
         JSON.parse(op.payload).destination !== normalizeContactPhone(fact.recipientId)) return;
     const session = await oldSession(op);
     if (!session) return;
     await store.finishCommercial(scopeFor(session), fact.operationId, fact.token,
-      fact.status === "failed" ? { status: "FAILED" } : { status: "SENT", providerMessageId: fact.providerMessageId }, evidence);
+      fact.status === "failed" ? { status: "FAILED" } : { status: "SENT", providerMessageId: fact.providerMessageId }, evidence, receiptOnly);
+    return true;
   }
 
   async function drain(reportError: (error: unknown) => void = () => {}) {
+    if (isMaintenanceMode()) return;
     if (database.provider !== "postgresql") return;
     try {
       const { revokeInvalidChatbotSessions } = await import("./chatbot-activation-revocation");

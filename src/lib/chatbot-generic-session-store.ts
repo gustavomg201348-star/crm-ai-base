@@ -507,7 +507,7 @@ function createChatbotSessionStore(database: AuthorityDatabase,
     },
     finishCommercial(scope: EngineScope, operationId: string, token: string, result: {
       status: "SENT" | "FAILED" | "UNKNOWN"; providerMessageId?: string
-    }, evidence?: CommercialMetaStatus) {
+    }, evidence?: CommercialMetaStatus, receiptOnly = false) {
       requireState(commercial && (result.status === "SENT" ? providerMessageIdPattern.test(result.providerMessageId ?? "") :
         result.providerMessageId === undefined), "COMMERCIAL_RECEIPT_REQUIRED");
       scope = { ...scope };
@@ -525,7 +525,8 @@ function createChatbotSessionStore(database: AuthorityDatabase,
         requireState(!observed || normalizeContactPhone(observed.recipientId) === envelope.destination, "RECEIPT_DESTINATION_MISMATCH");
         if (row.status === "SENT" || row.status === "FAILED") {
           requireState((row.status === "SENT" && row.providerMessageId === result.providerMessageId) ||
-            (row.status === "FAILED" && result.status === "FAILED"), "RECEIPT_BINDING_MISMATCH");
+            (row.status === "FAILED" && result.status === "FAILED" &&
+              (!receiptOnly || row.resultFingerprint === hash([token, "FAILED", null, observed?.status]))), "RECEIPT_BINDING_MISMATCH");
           return row.status;
         }
         requireState(row.reservationToken === token && (row.status === "DISPATCHING" ||
@@ -556,7 +557,7 @@ function createChatbotSessionStore(database: AuthorityDatabase,
           status: messageStatus, providerMessageId: messageId, body: envelope.command.payload.text, createdAt: now,
           ...(messageStatus === "read" ? { readAt: now } : {})
         } });
-        const event = active(session, gate, now) ? await pendingOf(tx, scope) : null;
+        const event = !receiptOnly && active(session, gate, now) ? await pendingOf(tx, scope) : null;
         if (event) {
           const record = recordOf(event);
           requireState(record.keys.includes(row.logicalKey), "COMMAND_SEQUENCE_MISMATCH");
