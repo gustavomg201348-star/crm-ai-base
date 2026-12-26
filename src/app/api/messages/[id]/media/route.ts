@@ -1,11 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getSessionFromRequest } from "@/lib/auth";
+import { getSessionFromRequest, sessionCookie, validateSessionToken } from "@/lib/auth";
 import { resolveChannelAccessToken } from "@/lib/channel-secrets";
 import { isOpenCreditConversation, openCreditChannelRef, resolveConversationChannelId } from "@/lib/conversation-channel.service";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import { canAccessConversation } from "@/lib/permissions";
 import { safeLogError } from "@/lib/safe-logger";
+import { canAccessHistoricalConversation } from "@/lib/historical-conversation-access";
 
 type RouteContext = {
   params: Promise<{ id: string }>;
@@ -66,7 +67,23 @@ export async function GET(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: "Mensagem nao encontrada." }, { status: 404 });
     }
 
-    if (!canAccessConversation({ session, agentId: message.conversation.agentId })) {
+    const currentId = request.nextUrl.searchParams.get("conversationId");
+    if (request.nextUrl.searchParams.getAll("conversationId").length > 1 || currentId === "")
+      return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
+    const historicalAllowed = async () => {
+      if (!currentId || !message.conversation.channelId) return false;
+      const actor = (await validateSessionToken(request.cookies.get(sessionCookie.name)?.value))?.user;
+      if (!actor || actor.id !== session.id || actor.companyId !== session.companyId || actor.role !== session.role) return false;
+      const current = await prisma.conversation.findFirst({ where: { id: currentId, contact: { companyId: session.companyId } },
+        include: { contact: { select: { companyId: true } } } });
+      const previous = await prisma.conversation.findFirst({ where: { id: message.conversationId, contact: { companyId: session.companyId } },
+        include: { contact: { select: { companyId: true } } } });
+      if (!current || !previous) return false;
+      return canAccessHistoricalConversation(session, { ...current, companyId: current.contact.companyId },
+        { ...previous, companyId: previous.contact.companyId });
+    };
+    const directAllowed = canAccessConversation({ session, agentId: message.conversation.agentId });
+    if (currentId ? !await historicalAllowed() : !directAllowed) {
       return NextResponse.json(
         { error: "Conversa atribuida a outro atendente." },
         { status: 403 }
@@ -141,6 +158,11 @@ export async function GET(request: NextRequest, context: RouteContext) {
       );
     }
 
+    if (currentId && !await historicalAllowed()) {
+      await mediaResponse.body.cancel().catch(() => {});
+      return publicErrorResponse({ code: "FORBIDDEN", status: 403 });
+    }
+
     const fileName = (message.fileName ?? `${message.id}.bin`).replace(/["\r\n]/g, "");
     const disposition = request.nextUrl.searchParams.get("download") === "1"
       ? "attachment"
@@ -149,7 +171,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return new Response(mediaResponse.body, {
       headers: {
         "Content-Type": message.mimeType ?? media.mimeType ?? "application/octet-stream",
-        "Cache-Control": "private, max-age=300",
+        "Cache-Control": currentId ? "private, no-store" : "private, max-age=300",
         "Content-Disposition": `${disposition}; filename="${fileName}"`
       }
     });

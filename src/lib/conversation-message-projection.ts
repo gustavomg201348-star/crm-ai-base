@@ -13,10 +13,10 @@ type Row = Prisma.MessageGetPayload<{ select: typeof historyMessageSelect }> & {
   replyTo?: Prisma.MessageGetPayload<{ select: typeof historyQuoteSelect }> | null;
 };
 /** Same public message DTO as the legacy detail; no internal payload/snapshot hydration. */
-export function mapConversationMessage(message: Row) {
+export function mapConversationMessage(message: Row, options?: { allowCrossConversation?: boolean }) {
   return { id: message.id, direction: message.direction, body: message.body, createdAt: message.createdAt,
     type: message.type, mediaUrl: message.mediaUrl, mediaId: message.mediaId, fileName: message.fileName,
     mimeType: message.mimeType, templateName: message.templateName, templateLanguage: message.templateLanguage,
     templateVariables: message.templateVariables, status: message.status, providerMessageId: message.providerMessageId,
-    replyTo: mapQuotedReply(message), readAt: message.readAt, senderType: message.senderType };
+    replyTo: mapQuotedReply(message, options), readAt: message.readAt, senderType: message.senderType };
 }

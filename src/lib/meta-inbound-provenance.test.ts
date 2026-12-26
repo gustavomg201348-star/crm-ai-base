@@ -5,10 +5,11 @@ import Module from "node:module";
 import { before, test } from "node:test";
 import { createReplySnapshot, replyContentDigest } from "./meta-reply-snapshot";
 import { createInboundMessageWithDurableEvent } from "./conversation-inbound-event";
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import ts from "typescript";
 import { NextRequest, NextResponse } from "next/server";
 import * as realLogger from "./safe-logger";
+import { isTransientInboundDatabaseError } from "./prisma-errors";
 import * as metaWhatsapp from "./meta-whatsapp";
 import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { publicErrorResponse } from "./http-error-response";
@@ -142,7 +143,7 @@ test("static guard: sole issuer, sole Event writer, no consumer/transport or ext
 // Run the actual route body with the real logger and response serializer. Only
 // persistence/providers are replaced; invalid input must never reach either.
 async function jsonBoundaryProbe(body: string | Uint8Array, options: {
-  signature?: string; production?: boolean; failure?: Error;
+  signature?: string; production?: boolean; failure?: Error; channelFailure?: Error; lookupFailure?: Error;
 } = {}) {
   const calls = { reads: 0, writes: 0, ingestion: 0, external: 0 };
   const logs: unknown[][] = [];
@@ -150,14 +151,15 @@ async function jsonBoundaryProbe(body: string | Uint8Array, options: {
   const db = new Proxy({}, { get(_target, key) {
     if (key !== "channel") { calls.writes++; throw new Error("UNEXPECTED_DATABASE_ACCESS"); }
     return {
-      findMany: async () => { calls.reads++; return [{ id: "channel", companyId: "company", appSecret: secret }]; },
-      update: async () => { calls.writes++; return {}; },
+      findMany: async () => { calls.reads++; if (options.lookupFailure) throw options.lookupFailure; return [{ id: "channel", companyId: "company", appSecret: secret }]; },
+      update: async () => { calls.writes++; if (options.channelFailure) throw options.channelFailure; return {}; },
     };
   } });
   const dependencies: Record<string, unknown> = {
     "next/server": { NextResponse },
     "../../../../../scripts/maintenance-mode.mjs": { isMaintenanceMode },
     "@/lib/safe-logger": realLogger,
+    "@/lib/prisma-errors": { isTransientInboundDatabaseError },
     "@/lib/http-error-response": { publicErrorResponse },
     "@/lib/meta-inbound-provenance": security,
     "@/lib/meta-whatsapp": metaWhatsapp,
@@ -254,4 +256,32 @@ test("parse handling does not swallow classified persistence or unexpected failu
     assert.equal(result.response.error, "INTERNAL_ERROR"); assert.equal(result.calls.ingestion, 1);
     if (!(failure instanceof ReplyEvidencePersistenceError)) assert.ok(result.logs.some(row => row[1] === "error"));
   }
+});
+
+test("authenticated inbound maps typed transient lock failure to 503 without repeating ingestion", async () => {
+  const raw = payload();
+  const failure = new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2010", clientVersion: "test", meta: { code: "55P03" } });
+  const result = await jsonBoundaryProbe(raw, { signature: signature(raw), failure });
+  assert.equal(result.status, 503);
+  assert.equal(result.response.error, "INTERNAL_ERROR");
+  assert.equal(result.calls.ingestion, 1);
+  assert.equal(result.calls.external, 0);
+});
+
+test("channel lock failure is transient and does not invoke inbound processing", async () => {
+  const raw = payload();
+  const channelFailure = new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2010", clientVersion: "test", meta: { code: "55P03" } });
+  const result = await jsonBoundaryProbe(raw, { signature: signature(raw), channelFailure });
+  assert.equal(result.status, 503);
+  assert.equal(result.calls.ingestion, 0);
+  assert.equal(result.calls.external, 0);
+});
+
+test("database failure during channel authentication returns unavailable without writes", async () => {
+  const raw = payload();
+  const lookupFailure = new Prisma.PrismaClientKnownRequestError("synthetic", { code: "P2010", clientVersion: "test", meta: { code: "55P03" } });
+  const result = await jsonBoundaryProbe(raw, { signature: signature(raw), lookupFailure });
+  assert.equal(result.status, 503);
+  assert.equal(result.calls.writes, 0);
+  assert.equal(result.calls.ingestion, 0);
 });

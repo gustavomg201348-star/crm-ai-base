@@ -1,7 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { getSessionFromRequest } from "@/lib/auth";
-import { getContactNormalizedPhone } from "@/lib/contacts";
 import { prisma } from "@/lib/db";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import {
@@ -9,10 +8,10 @@ import {
   isValidCpf,
   mapMulticredClient,
   multicredClientInclude,
-  normalizeCpf,
   normalizePhone,
   readString
 } from "@/lib/multicred-clients";
+import { isMulticredWriteConflict, MulticredIntegrityError, resolveMulticredContact } from "@/lib/multicred-integrity";
 import { requireCompanyAdmin } from "@/lib/permissions";
 import { safeLogError } from "@/lib/safe-logger";
 
@@ -26,7 +25,7 @@ function buildWhere(companyId: string, searchParams: NextRequest["nextUrl"]["sea
       ? {
           OR: [
             { name: { contains: search } },
-            { cpf: { contains: normalizeCpf(search) || search } },
+            { cpf: { contains: digits || search } },
             { phone: { contains: normalizePhone(search) ?? digits } },
             { whatsapp: { contains: normalizePhone(search) ?? digits } },
             { email: { contains: search } }
@@ -77,14 +76,13 @@ export async function POST(request: NextRequest) {
     if (blocked) return blocked;
 
     const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!body) {
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        (body.contactId !== undefined && body.contactId !== null && typeof body.contactId !== "string")) {
       return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
     }
 
     const data = buildMulticredClientData(body);
     const contactId = readString(body.contactId);
-    const contactNormalizedPhone = getContactNormalizedPhone(data.phone);
-    const contactNormalizedWhatsapp = getContactNormalizedPhone(data.whatsapp);
 
     if (!data.name) {
       return publicErrorResponse({ code: "INVALID_REQUEST", status: 400 });
@@ -102,62 +100,25 @@ export async function POST(request: NextRequest) {
       return publicErrorResponse({ code: "CONFLICT", status: 409 });
     }
 
-    let linkedContact = contactId
-      ? await prisma.contact.findFirst({
-          where: { id: contactId, companyId: session.companyId }
-        })
-      : null;
-
-    if (!contactId) {
-      linkedContact = await prisma.contact.findFirst({
-        where: { companyId: session.companyId, cpf: data.cpf }
+    const client = await prisma.$transaction(async (tx) => {
+      const linkedContact = await resolveMulticredContact(tx, session.companyId, data, contactId);
+      return tx.multicredClient.create({
+        data: {
+          ...data,
+          companyId: session.companyId,
+          createdById: session.id,
+          contactId: linkedContact?.id ?? null
+        },
+        include: multicredClientInclude
       });
-
-      if (!linkedContact && contactNormalizedPhone) {
-        linkedContact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, normalizedPhone: contactNormalizedPhone }
-        });
-      }
-
-      if (
-        !linkedContact &&
-        contactNormalizedWhatsapp &&
-        contactNormalizedWhatsapp !== contactNormalizedPhone
-      ) {
-        linkedContact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, normalizedPhone: contactNormalizedWhatsapp }
-        });
-      }
-
-      if (!linkedContact && data.phone) {
-        linkedContact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, phone: data.phone }
-        });
-      }
-
-      if (!linkedContact && data.whatsapp && data.whatsapp !== data.phone) {
-        linkedContact = await prisma.contact.findFirst({
-          where: { companyId: session.companyId, phone: data.whatsapp }
-        });
-      }
-    }
-
-    if (contactId && !linkedContact) {
-      return publicErrorResponse({ code: "CONTACT_NOT_FOUND", status: 404 });
-    }
-
-    const client = await prisma.multicredClient.create({
-      data: {
-        ...data,
-        companyId: session.companyId,
-        createdById: session.id,
-        contactId: linkedContact?.id ?? null
-      },
-      include: multicredClientInclude
-    });
+    }, { isolationLevel: "Serializable" });
 
     return NextResponse.json({ client: mapMulticredClient(client) }, { status: 201 });
   } catch (error) {
+    if (error instanceof MulticredIntegrityError) {
+      return publicErrorResponse({ code: error.status === 404 ? "CONTACT_NOT_FOUND" : "CONFLICT", status: error.status, message: error.message });
+    }
+    if (isMulticredWriteConflict(error)) return publicErrorResponse({ code: "CONFLICT", status: 409 });
     safeLogError("http-api", error, {
       route: "/api/multicred/clients",
       method: "POST",

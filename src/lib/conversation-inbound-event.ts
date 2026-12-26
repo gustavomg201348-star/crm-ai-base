@@ -28,7 +28,7 @@ export async function inboundEventTransaction<T>(
     } catch (error) {
       const retry = error instanceof Prisma.PrismaClientKnownRequestError
         && (["P2034", "P1008", "P2028"].includes(error.code)
-          || (error.code === "P2010" && ["40001", "40P01"].includes(String(error.meta?.code))));
+          || (error.code === "P2010" && ["40001", "40P01", "55P03"].includes(String(error.meta?.code))));
       if (!retry || attempt >= 3) throw error;
       await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)));
     }

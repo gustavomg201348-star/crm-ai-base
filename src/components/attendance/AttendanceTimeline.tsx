@@ -13,6 +13,7 @@ type AttendanceTimelineProps = {
   viewport: Ref<HTMLDivElement>;
   onTimelineScroll: UIEventHandler<HTMLDivElement>;
   messages: readonly ConversationMessageRow[] | undefined;
+  conversationId?: string;
   contactName: string;
   messageHistory: AttendanceTimelineStatus | null;
   onRetryMessages: () => void;
@@ -26,6 +27,7 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
   viewport,
   onTimelineScroll,
   messages,
+  conversationId,
   contactName,
   messageHistory,
   onRetryMessages,
@@ -69,11 +71,18 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
         const side = item.direction === "outbound" ? "right" : "left";
         const timelineEvent = getMessageTimelineEvent(item);
         const previousMessage = messages[index - 1] ?? null;
-        const retryableTextBody = getRetryableFailedTextBody(item);
+        const segment = item.historicalConversation ? item.historicalSegmentId : conversationId;
+        const previousSegment = previousMessage?.historicalConversation ? previousMessage.historicalSegmentId : conversationId;
+        const showSegment = item.historicalConversation ? Boolean(segment && (!previousMessage || previousSegment !== segment))
+          : Boolean(previousMessage?.historicalConversation);
+        const retryableTextBody = item.historicalConversation ? null : getRetryableFailedTextBody(item);
         const isRetryingMessage = retryingMessageId === item.id;
 
         return (
           <div key={item.id} data-message-id={item.id} className="space-y-3">
+            {showSegment && <div className="flex items-center gap-3 text-xs font-semibold text-slate-500" role="separator" aria-label={item.historicalConversation ? "Atendimento anterior" : "Atendimento atual"}>
+              <span className="h-px flex-1 bg-slate-200" /><span>{item.historicalConversation ? "Atendimento anterior" : "Atendimento atual"}</span><span className="h-px flex-1 bg-slate-200" />
+            </div>}
             {shouldShowTimelineDateSeparator(item, previousMessage) && (
               <TimelineDateDivider date={item.createdAt} />
             )}
@@ -104,7 +113,7 @@ export const AttendanceTimeline = memo(function AttendanceTimeline({
                   : undefined
               }
             >
-              <AttendanceMessageContent item={item} side={side} />
+              <AttendanceMessageContent item={item} side={side} conversationId={conversationId} />
           </ChatBubble>
             {retryableTextBody && (
               <div className="flex justify-end">

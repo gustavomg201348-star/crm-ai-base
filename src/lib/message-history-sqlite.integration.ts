@@ -64,3 +64,37 @@ test("history links a completed text intent only for its originating operator", 
     assert(!JSON.stringify(delta).includes("synthetic-secret"));
   } finally { await db.$disconnect(); }
 });
+
+test("continuous history is limited to the current responsible agent, contact, company and channel", async () => {
+  const db = new PrismaClient({ log: [] });
+  try {
+    const company = await db.company.create({ data: { name: "Synthetic history company" } });
+    const otherCompany = await db.company.create({ data: { name: "Synthetic other company" } });
+    const agent = await db.user.create({ data: { companyId: company.id, name: "Synthetic agent", role: "AGENT", email: randomUUID()+"@invalid.test", passwordHash: "synthetic" } });
+    const priorAgent = await db.user.create({ data: { companyId: company.id, name: "Synthetic prior", role: "AGENT", email: randomUUID()+"@invalid.test", passwordHash: "synthetic" } });
+    const contact = await db.contact.create({ data: { companyId: company.id, name: "Synthetic", phone: "SYNTHETIC" } });
+    const foreignContact = await db.contact.create({ data: { companyId: otherCompany.id, name: "Synthetic foreign", phone: "SYNTHETIC" } });
+    const channel = await db.channel.create({ data: { companyId: company.id, name: "Synthetic" } });
+    const otherChannel = await db.channel.create({ data: { companyId: company.id, name: "Synthetic other" } });
+    const current = await db.conversation.create({ data: { contactId: contact.id, channelId: channel.id, agentId: agent.id, status: "PENDING" } });
+    const prior = await db.conversation.create({ data: { contactId: contact.id, channelId: channel.id, agentId: priorAgent.id, status: "RESOLVED", createdAt: new Date("2020-01-01T00:00:00Z") } });
+    const elsewhere = await db.conversation.create({ data: { contactId: contact.id, channelId: otherChannel.id, status: "RESOLVED" } });
+    const foreign = await db.conversation.create({ data: { contactId: foreignContact.id, status: "RESOLVED" } });
+    await db.message.createMany({ data: Array.from({ length: 75 }, (_, index) => ({ id: randomUUID(), conversationId: index < 70 ? prior.id : current.id,
+      direction: "inbound", body: "Synthetic", createdAt: new Date(1700000000000 + index) })) });
+    await db.message.createMany({ data: [elsewhere.id, foreign.id].map(conversationId => ({ conversationId, direction: "inbound", body: "EXCLUDED_SYNTHETIC" })) });
+    const read = (params = new URLSearchParams()) => getMessageHistory(db, agent as SessionUser, current.id, params);
+    const first = await read(); assert.equal(first.messages.length, 50); assert(first.page.hasMore);
+    const older = await read(new URLSearchParams({ before: first.page.nextBeforeCursor! }));
+    const all = [...older.messages, ...first.messages]; assert.equal(all.length, 75); assert.equal(new Set(all.map(message => message.id)).size, 75);
+    assert.equal(all.filter(message => "historicalConversation" in message).length, 70);
+    assert(!JSON.stringify(all).includes("EXCLUDED_SYNTHETIC"));
+    assert(all.every((message, index) => index === 0 || new Date(all[index-1].createdAt).getTime() <= new Date(message.createdAt).getTime()));
+    await db.conversation.update({ where: { id: current.id }, data: { agentId: null } });
+    await assert.rejects(read(new URLSearchParams({ before: first.page.nextBeforeCursor! })), { code: "HISTORY_INVALID_REQUEST" });
+    assert.equal((await read()).messages.length, 5);
+    await db.conversation.update({ where: { id: current.id }, data: { agentId: priorAgent.id } });
+    await assert.rejects(read(new URLSearchParams({ before: first.page.nextBeforeCursor! })), { code: "HISTORY_FORBIDDEN" });
+    assert.equal((await db.conversation.findUniqueOrThrow({ where: { id: prior.id } })).status, "RESOLVED");
+  } finally { await db.$disconnect(); }
+});

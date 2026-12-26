@@ -10,6 +10,7 @@ import { updateCampaignDeliveryStatus } from "@/lib/campaigns";
 import { publicErrorResponse } from "@/lib/http-error-response";
 import { updateMessageDeliveryStatus } from "@/lib/message-delivery";
 import { safeLogError, safeLogInfo } from "@/lib/safe-logger";
+import { isTransientInboundDatabaseError } from "@/lib/prisma-errors";
 import { applyWebhookDeliveryUpdates } from "@/lib/webhook-delivery-scope";
 import { isMaintenanceMode } from "../../../../../scripts/maintenance-mode.mjs";
 import {
@@ -99,6 +100,7 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const maintenance = isMaintenanceMode();
+  let messageBatch = false;
   let provenanceError: typeof import("@/lib/meta-inbound-provenance").InboundProvenanceError | undefined;
   try {
     // Fatal decoding prevents different invalid byte sequences from becoming the same
@@ -158,6 +160,7 @@ export async function POST(request: NextRequest) {
     const hasMessageItems = Boolean((body as MetaWebhookPayload | null)?.entry?.some(entry =>
       entry.changes?.some(change => (change.value?.messages?.length ?? 0) > 0)));
     if (metaMessages.length || hasMessageItems) {
+      messageBatch = true;
       // Authenticate the ENTIRE batch before channel touches or inbound functional writes.
       const { authenticateMetaInboundBatch, InboundProvenanceError } = await import("@/lib/meta-inbound-provenance");
       provenanceError = InboundProvenanceError;
@@ -350,6 +353,6 @@ export async function POST(request: NextRequest) {
     safeLogError("whatsapp-webhook-audit", error, {
       operation: "webhook-post"
     });
-    return publicErrorResponse({ code: "INTERNAL_ERROR", status: maintenance ? 503 : 500 });
+    return publicErrorResponse({ code: "INTERNAL_ERROR", status: maintenance || (messageBatch && isTransientInboundDatabaseError(error)) ? 503 : 500 });
   }
 }

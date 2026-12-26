@@ -13,14 +13,20 @@ export const multicredClientInclude = {
 
 export const multicredClientDetailInclude = {
   ...multicredClientInclude,
-  contact: {
-    include: {
-      proposals: {
-        orderBy: { createdAt: "desc" }
-      }
-    }
+  proposals: {
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }]
   }
 } satisfies Prisma.MulticredClientInclude;
+
+export function scopedMulticredClientDetailInclude(companyId: string) {
+  return {
+    ...multicredClientDetailInclude,
+    proposals: {
+      ...multicredClientDetailInclude.proposals,
+      where: { companyId, contact: { companyId } }
+    }
+  } satisfies Prisma.MulticredClientInclude;
+}
 
 export type MulticredClientWithRelations = Prisma.MulticredClientGetPayload<{
   include: typeof multicredClientInclude;
@@ -35,7 +41,8 @@ export function onlyDigits(value?: string | null) {
 }
 
 export function normalizeCpf(value?: string | null) {
-  return onlyDigits(value).slice(0, 11);
+  const text = value?.trim() ?? "";
+  return /^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2})$/.test(text) ? onlyDigits(text) : "";
 }
 
 export function normalizePhone(value?: string | null) {
@@ -192,7 +199,7 @@ export function mapMulticredClient(client: MulticredClientWithRelations) {
     createdAt: client.createdAt,
     updatedAt: client.updatedAt,
     createdBy: client.createdBy,
-    contact: client.contact
+    contact: client.contact && client.contact.companyId === client.companyId
       ? {
           id: client.contact.id,
           name: client.contact.name,
@@ -207,6 +214,8 @@ export function mapMulticredClient(client: MulticredClientWithRelations) {
 export function mapMulticredClientDetail(client: MulticredClientDetailWithRelations) {
   return {
     ...mapMulticredClient(client),
-    proposals: client.contact?.proposals.map(mapProposal) ?? []
+    proposals: client.proposals
+      .filter((proposal) => proposal.companyId === client.companyId && proposal.multicredClientId === client.id)
+      .map(mapProposal)
   };
 }
