@@ -774,7 +774,7 @@ async function main() {
     );
     assert.equal((await read(f, { page: "1" })).logs?.length, 0);
   });
-  test("29 outbound identity proof counts all same-scope collisions and ignores other scopes", async () => {
+  test("29 outbound identity proof preserves unique IDs and refuses wrong source scope", async () => {
     const f = await fixture(),
       r = await recipient(f),
       otherTenant = await fixture(),
@@ -797,29 +797,60 @@ async function main() {
       where: { id: r.source!.id },
       data: { readAt: new Date() },
     });
-    const collision = (conversationId: string, direction: "inbound" | "outbound") =>
+    const source = (conversationId: string, direction: "inbound" | "outbound",
+      providerMessageId: string, type: "text" | "template" = "template") =>
       db.message.create({
         data: {
           conversationId,
           direction,
-          type: "text",
-          body: "Synthetic identity collision",
-          providerMessageId: r.providerId,
+          type,
+          templateName: type === "template" ? f.campaign.templateName : null,
+          body: "Synthetic identity scope",
+          providerMessageId,
+          readAt: new Date(),
         },
       });
-    await collision(foreign.conversation.id, "outbound");
-    await collision(otherConversation.id, "outbound");
-    await collision(sameChannel.conversation.id, "inbound");
-    const unambiguous = await read(f);
-    assert.equal(unambiguous.metrics.read, 1);
-    assert.equal(unambiguous.metrics.clickEvents, 1);
-    const duplicate = await collision(sameChannel.conversation.id, "outbound");
-    const ambiguous = await read(f);
-    assert.equal(ambiguous.metrics.selected, unambiguous.metrics.selected);
-    assert.equal(ambiguous.metrics.sent, unambiguous.metrics.sent);
-    assert.equal(ambiguous.metrics.read, 0);
-    assert.equal(ambiguous.metrics.clickEvents, 0);
-    await db.message.delete({ where: { id: duplicate.id } });
+
+    // The baseline partial unique index is global for all non-null provider IDs.
+    // Do not drop or bypass it to manufacture otherwise impossible duplicates.
+    for (const [conversationId, direction] of [
+      [foreign.conversation.id, "outbound"],
+      [otherConversation.id, "outbound"],
+      [sameChannel.conversation.id, "inbound"],
+      [sameChannel.conversation.id, "outbound"],
+    ] as const) {
+      await assert.rejects(source(conversationId, direction, r.providerId), { code: "P2002" });
+    }
+
+    const original = await read(f);
+    assert.equal(original.metrics.read, 1);
+    assert.equal(original.metrics.clickEvents, 1);
+
+    // Distinct, unclaimed provider IDs really exist and carry readAt, but their
+    // source is in a wrong scope, wrong conversation, wrong direction or type.
+    for (const [conversationId, direction, type] of [
+      [foreign.conversation.id, "outbound", "template"],
+      [otherConversation.id, "outbound", "template"],
+      [sameChannel.conversation.id, "outbound", "template"],
+      [r.conversation.id, "inbound", "template"],
+      [r.conversation.id, "outbound", "text"],
+    ] as const) {
+      const id = "wamid.scope." + randomUUID();
+      await source(conversationId, direction, id, type);
+      await db.campaignRecipient.update({
+        where: { id: r.r.id },
+        data: { providerMessageId: id },
+      });
+      const wrong = await read(f);
+      assert.equal(wrong.metrics.selected, original.metrics.selected);
+      assert.equal(wrong.metrics.sent, original.metrics.sent);
+      assert.equal(wrong.metrics.read, 0);
+      assert.equal(wrong.metrics.clickEvents, 0);
+    }
+    await db.campaignRecipient.update({
+      where: { id: r.r.id },
+      data: { providerMessageId: r.providerId },
+    });
     const recovered = await read(f);
     assert.equal(recovered.metrics.read, 1);
     assert.equal(recovered.metrics.clickEvents, 1);
