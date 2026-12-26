@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "./maintenance-mode.mjs";
 import { bootstrapOpenCreditServer } from "./opencredit-server-bootstrap.mjs";
 import nextEnv from "@next/env";
 import { isMainThread } from "node:worker_threads";
@@ -12,5 +13,5 @@ const serving = isMainThread && process.argv[1]
 if (serving) {
   if (!process.env.NODE_ENV) process.env.NODE_ENV = "production";
   nextEnv.loadEnvConfig(process.cwd(), false, { info() {}, error() {} });
-  await bootstrapOpenCreditServer();
+  if (!isMaintenanceMode()) await bootstrapOpenCreditServer();
 }

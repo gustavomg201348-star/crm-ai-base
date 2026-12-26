@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionFromRequest } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { requireCompanyAdmin } from "@/lib/permissions";
+import { readMaintenanceDrain } from "@/lib/maintenance-drain";
+import { isMaintenanceMode } from "../../../../../scripts/maintenance-mode.mjs";
 import {
   getChannelSecretEncryptionReadiness,
   getCltSecretEncryptionReadiness
@@ -114,8 +116,11 @@ export async function GET(request: NextRequest) {
       failedChecks.length === 0 &&
       cltSecretEncryption.ok;
 
+    const maintenance = isMaintenanceMode() ? await readMaintenanceDrain(prisma, session.companyId) : undefined;
+
     return NextResponse.json({
       ok,
+      maintenance,
       status: ok ? "OK" : "DEGRADED",
       timestamp: new Date().toISOString(),
       app: {

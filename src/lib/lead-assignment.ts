@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 export { setAttendantStatus, getAttendantStatus } from "./attendant-availability";
 import { conversationResponseInclude, mapConversation, mapConversationResponse } from "@/lib/conversations";
 import { prisma } from "@/lib/db";
@@ -326,6 +327,7 @@ export async function maybeAutoAssignConversation({
   conversationId: string;
   handoff?: { eventId: string; channelId: string; sessionId: string };
 }, compactResponse = false) {
+  if (isMaintenanceMode()) return null;
   if (!handoff && (await getLeadAssignmentSettings(companyId)).mode !== "ROUND_ROBIN") return null;
 
   const database = assignmentDatabase();
@@ -372,6 +374,8 @@ export async function maybeAutoAssignConversation({
   try {
     assigned = await storage.transaction(async tx => {
       if (!handoff) return assign(tx);
+      // Company shutdown and generic HANDOFF share a fence before conversation/authority locks.
+      if (database.provider === "postgresql") await tx.$queryRaw`SELECT id FROM "Company" WHERE id=${companyId} FOR SHARE`;
       const { eventId, channelId, sessionId } = handoff;
       const event = await tx.chatbotEvent.findFirst({ where: { id: eventId, companyId, channelId, sessionId,
         kind: commercialHandoffKind, status: "PENDING", session: {

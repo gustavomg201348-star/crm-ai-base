@@ -1,3 +1,4 @@
+import { requireWriterMode } from "../../scripts/maintenance-mode.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma, type ManualMediaSendIntent } from "@prisma/client";
 import type { SessionUser } from "./auth";
@@ -300,6 +301,7 @@ export function createManualMediaDelivery(database: AuthorityDatabase, transport
       return true;
     },
     async send(input: ManualMediaInput) {
+    requireWriterMode();
     if (!validSendIntentId(input.intentId)) deny("MEDIA_INTENT_REQUIRED", 400);
     if (typeof input.conversationId !== "string" || input.caption !== undefined && typeof input.caption !== "string") deny("INVALID_REQUEST", 400);
     input = { ...input, intentId: input.intentId.toLowerCase(), caption: input.caption?.trim() ?? "" };

@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { prisma } from "./db";
 import { createCltSessionRuntime } from "./chatbot-clt-session-runtime";
 import { maybeAutoAssignConversation } from "./lead-assignment";
@@ -15,6 +16,7 @@ export const cltChatbotRuntime = createCltSessionRuntime(cltAuthorityDatabase, u
 export const commercialChatbotRuntime = createCommercialChatbotRuntime(cltAuthorityDatabase, undefined, maybeAutoAssignConversation);
 
 export async function ingestVerifiedChatbots(tx: AuthorityTx, message: Message) {
+  if (isMaintenanceMode()) return false;
   return await cltChatbotRuntime.ingestVerified(tx, message) || await commercialChatbotRuntime.ingestVerified(tx, message);
 }
 
@@ -22,10 +24,10 @@ let timer: ReturnType<typeof setInterval> | undefined;
 let running = false;
 
 export function startCltChatbotWorker() {
-  if (timer) return;
+  if (timer || isMaintenanceMode()) return;
   const report = () => safeLogWarn("clt-chatbot", "Falha no processamento da fila CLT.");
   const tick = async () => {
-    if (running) return;
+    if (running || isMaintenanceMode()) return;
     running = true;
     try {
       await cltChatbotRuntime.drain(report).catch(report);

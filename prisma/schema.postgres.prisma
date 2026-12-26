@@ -295,7 +295,65 @@ model ChatbotReplyCorrelation {
   @@index([companyId, campaignId])
 }
 
+model ChatbotActivationControl {
+  id String @id @default(cuid())
+  companyId String
+  scope String
+  flowId String?
+  bindingId String?
+  enabled Boolean @default(false)
+  revision Int @default(0)
+  epoch BigInt @default(0)
+  companyEpoch BigInt?
+  flowEpoch BigInt?
+  bindingEventId String?
+  authorizedAt DateTime?
+  authorizedByUserId String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  flow ChatbotFlow? @relation(fields: [companyId, flowId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  binding ChatbotTriggerBinding? @relation(fields: [companyId, bindingId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  bindingEvent ChatbotTriggerBindingEvent? @relation("ChatbotActivationApprovedBinding", fields: [companyId, bindingId, bindingEventId], references: [companyId, bindingId, id], onDelete: Restrict, onUpdate: NoAction)
+  author User? @relation("ChatbotActivationAuthor", fields: [companyId, authorizedByUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  events ChatbotActivationEvent[]
+  @@unique([companyId, id])
+  @@unique([companyId, flowId])
+  @@unique([companyId, bindingId])
+  @@index([companyId, scope, enabled])
+}
+
+model ChatbotActivationEvent {
+  id String @id @default(cuid())
+  companyId String
+  controlId String?
+  scope String
+  kind String
+  actorUserId String
+  requestId String
+  fingerprint String
+  reason String?
+  desiredEnabled Boolean
+  previousRevision Int
+  nextRevision Int
+  previousEpoch BigInt
+  nextEpoch BigInt
+  previousSnapshot String
+  snapshot String
+  auditTransactionId String @default("")
+  createdAt DateTime @default(now())
+  company Company @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  control ChatbotActivationControl? @relation(fields: [companyId, controlId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  actor User @relation("ChatbotActivationEventActor", fields: [companyId, actorUserId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  sessions ChatbotSession[]
+  @@unique([companyId, id])
+  @@unique([companyId, requestId])
+  @@index([companyId, controlId, createdAt, id])
+  @@index([companyId, createdAt, id])
+}
+
 model ChatbotTriggerBinding {
+  activationControls ChatbotActivationControl[]
   id String @id @default(cuid())
   companyId String
   channelId String
@@ -327,6 +385,8 @@ model ChatbotTriggerBinding {
 }
 
 model ChatbotTriggerBindingEvent {
+  activationControls ChatbotActivationControl[] @relation("ChatbotActivationApprovedBinding")
+  @@unique([companyId, bindingId, id], map: "ChatbotActivation_binding_event_key")
   id String @id @default(cuid())
   companyId String
   bindingId String
@@ -372,6 +432,7 @@ model ChatbotVisualDraft {
 
 
 model ChatbotFlow {
+  activationControls ChatbotActivationControl[]
   id                 String @id @default(cuid())
   companyId          String
   name               String
@@ -413,6 +474,10 @@ model ChatbotFlowVersion {
 }
 
 model ChatbotSession {
+  commercialActivationEventId String?
+  commercialActivationEvent ChatbotActivationEvent? @relation(fields: [companyId, commercialActivationEventId], references: [companyId, id], onDelete: Restrict, onUpdate: NoAction)
+  @@index([companyId, commercialActivationEventId])
+  @@index([runtimeAdapter, status, updatedAt, id], map: "ChatbotActivation_session_recovery_idx")
   id                   String @id @default(cuid())
   companyId            String
   channelId            String
@@ -516,6 +581,10 @@ model ChatbotOutbox {
 
 
 model Company {
+  chatbotControlRevision Int @default(0)
+  genericChatbotCommercialEpoch BigInt @default(0)
+  chatbotActivationControls ChatbotActivationControl[]
+  chatbotActivationEvents ChatbotActivationEvent[]
   manualTextSendIntents ManualTextSendIntent[]
   manualMediaSendIntents ManualMediaSendIntent[]
   openCreditConsumerAuthorizations OpenCreditConsumerAuthorization[]
@@ -974,6 +1043,8 @@ model MediaAsset {
 }
 
 model User {
+  chatbotActivationAuthorizations ChatbotActivationControl[] @relation("ChatbotActivationAuthor")
+  chatbotActivationEvents ChatbotActivationEvent[] @relation("ChatbotActivationEventActor")
   manualTextSendIntents ManualTextSendIntent[]
   manualMediaSendIntents ManualMediaSendIntent[]
   openCreditWhatsappConfigs OpenCreditWhatsappConfig[]
