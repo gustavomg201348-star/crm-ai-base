@@ -1,3 +1,4 @@
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import "server-only";
 import { createCltPrequalificationQueue, isCltPrequalificationEnabled } from "./opencredit-clt-prequalification-queue.service";
 import { processCltPrequalification } from "./opencredit-clt-prequalification.service";
@@ -17,7 +18,7 @@ export function createCltPrequalificationWorker(
   let running = false, inFlight = false, timer: ReturnType<typeof setTimeout> | null = null;
   const log = (event: Parameters<NonNullable<typeof deps.log>>[0]) => { try { void Promise.resolve(deps.log?.(event)).catch(() => {}); } catch {} };
   async function runOnce() {
-    if (inFlight || !isCltPrequalificationEnabled()) return { skipped: true as const };
+    if (inFlight || isMaintenanceMode() || !isCltPrequalificationEnabled()) return { skipped: true as const };
     inFlight = true;
     let claimed = 0, processed = 0;
     try {
@@ -45,7 +46,7 @@ export function createCltPrequalificationWorker(
   return {
     runOnce,
     start() {
-      if (running || !isCltPrequalificationEnabled()) return false;
+      if (running || isMaintenanceMode() || !isCltPrequalificationEnabled()) return false;
       running = true;
       log({ event: "opencredit_clt_prequalification_worker", phase: "started", claimed: 0, processed: 0 });
       void runOnce().finally(schedule);
@@ -57,7 +58,7 @@ export function createCltPrequalificationWorker(
 }
 
 export async function startCltPrequalificationWorkerFromRuntime() {
-  if (!isCltPrequalificationEnabled()) return { started: false, reason: "disabled" as const };
+  if (isMaintenanceMode() || !isCltPrequalificationEnabled()) return { started: false, reason: "disabled" as const };
   const runtime = globalThis as RuntimeGlobal;
   if (runtime.__openCreditCltPrequalificationWorkerV1?.isRunning()) return { started: false, reason: "already_running" as const };
   try {

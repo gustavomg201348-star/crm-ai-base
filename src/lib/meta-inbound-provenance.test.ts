@@ -11,6 +11,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as realLogger from "./safe-logger";
 import { isTransientInboundDatabaseError } from "./prisma-errors";
 import * as metaWhatsapp from "./meta-whatsapp";
+import { isMaintenanceMode } from "../../scripts/maintenance-mode.mjs";
 import { publicErrorResponse } from "./http-error-response";
 import { ReplyEvidencePersistenceError } from "./meta-reply-ingestion";
 
@@ -156,6 +157,7 @@ async function jsonBoundaryProbe(body: string | Uint8Array, options: {
   } });
   const dependencies: Record<string, unknown> = {
     "next/server": { NextResponse },
+    "../../../../../scripts/maintenance-mode.mjs": { isMaintenanceMode },
     "@/lib/safe-logger": realLogger,
     "@/lib/prisma-errors": { isTransientInboundDatabaseError },
     "@/lib/http-error-response": { publicErrorResponse },
